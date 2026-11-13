@@ -325,6 +325,8 @@ public final class Airline {
         event.enqueueWork(() -> {
             var voices = ModSoundEvents.CITIZEN_SOUND_EVENTS.get(ModJobs.DELIVERY_ID.getPath());
             if (voices != null) ModSoundEvents.CITIZEN_SOUND_EVENTS.putIfAbsent(JOB_NAME, voices);
+            // The builders put up a Create belt whole (segment by segment it breaks itself).
+            com.ldtteam.structurize.placement.handlers.placement.PlacementHandlers.add(new com.asteain.airline.flight.BeltPlacement());
             // A deleted colony wants nothing any more.
             IMinecoloniesAPI.getInstance().getEventBus().subscribe(ColonyDeletedModEvent.class, deleted -> {
                 if (deleted.getColony().getWorld() instanceof ServerLevel level)

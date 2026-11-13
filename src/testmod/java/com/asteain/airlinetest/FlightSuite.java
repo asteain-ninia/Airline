@@ -316,6 +316,7 @@ final class FlightSuite {
             case "classes" -> classes(s, level);
             case "facilities" -> facilities(s, level);
             case "items" -> items(s, level);
+            case "belts" -> belts(s, level);
             default -> throw new AssertionError("unknown scene " + scene);
         }
         return s;
@@ -359,6 +360,36 @@ final class FlightSuite {
      * flies a round trip from the medium airfield to the wooden anchorage and from the large airfield to the stone one; the
      * pilot steps onto the pier. (The small airfield is not built here; it was checked built and working in the game.)
      */
+    /** What a placement handler is told of the builder's work (nothing is turned: the states handed over are turned already). */
+    private static com.ldtteam.structurize.placement.IPlacementContext builderContext() {
+        return new com.ldtteam.structurize.placement.IPlacementContext() {
+            @Override
+            public com.ldtteam.structurize.api.RotationMirror getRotationMirror() {
+                return com.ldtteam.structurize.api.RotationMirror.NONE;
+            }
+
+            @Override
+            public boolean fancyPlacement() {
+                return true;
+            }
+
+            @Override
+            public net.minecraft.world.level.block.state.BlockState getSolidBlockForPos(BlockPos pos, java.util.function.Function<BlockPos, net.minecraft.world.level.block.state.BlockState> world) {
+                return Blocks.STONE.defaultBlockState();
+            }
+
+            @Override
+            public BlockPos getCenterPos() {
+                return BlockPos.ZERO;
+            }
+
+            @Override
+            public com.ldtteam.structurize.blueprints.v1.Blueprint getBluePrint() {
+                return null;
+            }
+        };
+    }
+
     /**
      * What the colony's builders are asked for, for the blocks of each design (a belt has no item of its own;
      * is a mechanical belt asked for, and is any block put up for nothing?). Structurize's own reckoning, the one that a
@@ -366,32 +397,7 @@ final class FlightSuite {
      */
     private static void items(Script s, ServerLevel level) {
         s.step("items: what each design's blocks cost a builder", () -> {
-            final com.ldtteam.structurize.placement.IPlacementContext context = new com.ldtteam.structurize.placement.IPlacementContext() {
-                @Override
-                public com.ldtteam.structurize.api.RotationMirror getRotationMirror() {
-                    return com.ldtteam.structurize.api.RotationMirror.NONE;
-                }
-
-                @Override
-                public boolean fancyPlacement() {
-                    return true;
-                }
-
-                @Override
-                public net.minecraft.world.level.block.state.BlockState getSolidBlockForPos(BlockPos pos, java.util.function.Function<BlockPos, net.minecraft.world.level.block.state.BlockState> world) {
-                    return Blocks.STONE.defaultBlockState();
-                }
-
-                @Override
-                public BlockPos getCenterPos() {
-                    return BlockPos.ZERO;
-                }
-
-                @Override
-                public com.ldtteam.structurize.blueprints.v1.Blueprint getBluePrint() {
-                    return null;
-                }
-            };
+            final com.ldtteam.structurize.placement.IPlacementContext context = builderContext();
             final BlockPos at = new BlockPos(0, 250, 0);
             for (final String name : Flights.designs()) {
                 final com.asteain.airline.flight.AircraftType type = com.asteain.airline.flight.AircraftType.of(name);
@@ -422,11 +428,13 @@ final class FlightSuite {
                     final String block = text.split("\\[")[0];
                     final String what = items.stream().filter(i -> !i.isEmpty()).map(i -> net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(i.getItem()) + " x" + i.getCount()).collect(java.util.stream.Collectors.joining(", "));
                     asked.merge(block, what.isEmpty() ? "(nothing)" : what, (a, b) -> a.equals(b) ? a : a + " | " + b);
-                    if (what.isEmpty()) free.add(text);
-                    if (block.equals("create:belt") && !what.contains("create:belt_connector")) belts.add(text + " -> " + (what.isEmpty() ? "(nothing)" : what));
+                    // A belt is asked for whole at its first segment (two shafts and the belt), and its other segments ask for nothing.
+                    if (block.equals("create:belt")) {
+                        if (!what.equals(text.contains("part=start") ? "create:shaft x2, create:belt_connector x1" : "")) belts.add(text + " -> " + (what.isEmpty() ? "(nothing)" : what));
+                    } else if (what.isEmpty()) free.add(text);
                 }
                 s.note("OBS items " + name + ": " + asked);
-                s.soft("items / " + name + ": every belt is asked for as a mechanical belt", belts.isEmpty() && failed.isEmpty(), "belts not asked as belts: " + belts + "; not read: " + failed);
+                s.soft("items / " + name + ": every belt is asked for once, at its first segment, as two shafts and a mechanical belt", belts.isEmpty() && failed.isEmpty(), "belts not asked so: " + belts + "; not read: " + failed);
                 s.soft("items / " + name + ": no block is put up for nothing (each asks for an item)", free.isEmpty(), "asked for nothing: " + free);
                 // A part made of others is put in, and asked for, only with its own materials (as the oonagi's pillars of spruce logs).
                 for (final BlockPos part : type.materials.keySet()) {
@@ -445,6 +453,117 @@ final class FlightSuite {
                 }
             }
         });
+    }
+
+    /**
+     * The belts of an aircraft that is built block by block. A builder sets one block at a time; a belt put up that way
+     * broke itself segment by segment and dropped its shafts. And a belt laid by hand from the other shaft runs the other
+     * way round than the design has it, which is the same belt: the aircraft is finished with it.
+     */
+    private static void belts(Script s, ServerLevel level) {
+        Field a = new Field(HUT_A);
+        a.noAircraft = true;
+        addField(s, level, a, "belts");
+        final com.ldtteam.structurize.placement.IPlacementContext context = builderContext();
+        final List<java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState>> blocks = new ArrayList<>(), relaid = new ArrayList<>();
+        final List<BlockPos> beltPlaces = new ArrayList<>();
+        final int[] done = {0, 0};
+        final java.util.function.Supplier<String> dropped = () -> {
+            final StringBuilder text = new StringBuilder();
+            for (final net.minecraft.world.entity.item.ItemEntity item : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, new net.minecraft.world.phys.AABB(a.pad).inflate(24)))
+                text.append(text.isEmpty() ? "" : ", ").append(item.getItem());
+            return text.toString();
+        };
+        final java.util.function.Supplier<String> notBelts = () -> {
+            final StringBuilder text = new StringBuilder();
+            for (final BlockPos place : beltPlaces)
+                if (!net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(level.getBlockState(place).getBlock()).toString().equals("create:belt"))
+                    text.append(text.isEmpty() ? "" : ", ").append(place.subtract(a.pad.above()).toShortString()).append(" ").append(level.getBlockState(place));
+            return text.toString();
+        };
+        // One block as a builder sets it: what stands as the blueprint has it is passed by, the rest goes through the block's placement handler.
+        final java.util.function.Consumer<java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState>> put = block -> {
+            final com.ldtteam.structurize.placement.handlers.placement.IPlacementHandler handler =
+                    com.ldtteam.structurize.placement.handlers.placement.PlacementHandlers.getHandler(level, block.getKey(), block.getValue());
+            if (!handler.doesWorldStateMatchBlueprintState(level.getBlockState(block.getKey()), block.getValue(), null, context)) handler.handle(level, block.getKey(), block.getValue(), null, context);
+        };
+        s.step("belts: a building site", () -> {
+            final String said = Flights.requestAircraft(level, a.airfield, design(), null);
+            blocks.addAll(Flights.siteBlocks(level, a.airfield));
+            for (final java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState> block : blocks)
+                if (net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(block.getValue().getBlock()).toString().equals("create:belt")) beltPlaces.add(block.getKey());
+            s.note("OBS belts: the pad faces " + a.airfield.padHeading() + " degrees; the design " + design() + " has " + blocks.size() + " blocks, " + beltPlaces.size() + " of them belt segments");
+            s.check("started".equals(said) && blocks.size() > 1 && !beltPlaces.isEmpty(), "a site of a design with belts (said " + said + ", " + blocks.size() + " blocks, " + beltPlaces.size() + " belt segments)");
+        });
+        // (The last block is held back: the aircraft is not finished before the belts were looked at.)
+        s.until("belts: the blocks go up one at a time, bottom layer first, a tick between them", () -> {}, () -> {
+            if (done[0] >= blocks.size() - 1) return true;
+            if (done[1]++ % 2 == 0) put.accept(blocks.get(done[0]++));
+            return false;
+        }, 4000);
+        s.settle("belts: the belts stand for a while", 60);
+        s.step("belts: built block by block; one belt is taken out", () -> {
+            s.soft("belts / put up one block at a time, as a builder does, every belt of the design stands and nothing was dropped (a belt goes up whole when the builder comes to its first segment)",
+                    notBelts.get().isEmpty() && dropped.get().isEmpty(), "no belt at: [" + notBelts.get() + "]; dropped: [" + dropped.get() + "]");
+            s.soft("belts / all that the site lacks is the block held back", Flights.buildingLacks(level, (AircraftBlockEntity) level.getBlockEntity(a.pad.above())) == 1,
+                    "lacks " + Flights.buildingLacks(level, (AircraftBlockEntity) level.getBlockEntity(a.pad.above())));
+            relaid.addAll(Flights.beltAt(level, beltPlaces.get(0)));
+            for (final java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState> segment : relaid) level.removeBlock(segment.getKey(), false);
+        });
+        s.settle("belts: the belt is gone", 5);
+        s.step("belts: the same belt is laid from its other shaft", () -> {
+            // (What a broken belt leaves, its shafts and what it drops, is cleared away.)
+            for (final java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState> segment : relaid) level.removeBlock(segment.getKey(), false);
+            for (final net.minecraft.world.entity.item.ItemEntity item : level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, new net.minecraft.world.phys.AABB(a.pad).inflate(24))) item.discard();
+            final int last = relaid.size() - 1;
+            for (int i = 0; i <= last; i++) {
+                net.minecraft.world.level.block.state.BlockState state = relaid.get(i).getValue();
+                final String facing = value(state, "facing"), slope = value(state, "slope");
+                state = with(state, "facing", net.minecraft.core.Direction.byName(facing).getOpposite().getSerializedName());
+                state = with(state, "slope", slope.equals("upward") ? "downward" : slope.equals("downward") ? "upward" : slope);
+                state = with(state, "part", i == 0 ? "end" : i == last ? "start" : value(state, "part"));
+                level.setBlock(relaid.get(i).getKey(), state, 3);
+            }
+        });
+        s.settle("belts: the belt laid by hand stands for a while", 60);
+        s.step("belts: the belt laid the other way round stands; the last block is put up", () -> {
+            final net.minecraft.world.level.block.state.BlockState first = level.getBlockState(relaid.get(0).getKey());
+            s.soft("belts / a belt laid from its other shaft stands (its end where the design has its start), and counts as the design's belt: the site still lacks only the block held back",
+                    notBelts.get().isEmpty() && value(first, "part").equals("end") && Flights.buildingLacks(level, (AircraftBlockEntity) level.getBlockEntity(a.pad.above())) == 1,
+                    "no belt at: [" + notBelts.get() + "]; the design's first segment is now " + first + "; lacks " + Flights.buildingLacks(level, (AircraftBlockEntity) level.getBlockEntity(a.pad.above())));
+            // A builder that comes by again leaves the belt as it stands.
+            for (final java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState> segment : relaid) put.accept(segment);
+            s.soft("belts / a builder that comes to the belt again leaves it as it was laid", level.getBlockState(relaid.get(0).getKey()) == first, "now " + level.getBlockState(relaid.get(0).getKey()));
+            put.accept(blocks.get(blocks.size() - 1));
+        });
+        s.until("belts: the aircraft is a ship", () -> {}, () -> {
+            for (AircraftBlockEntity each : Flights.aircraft(level)) if (a.pad.equals(each.home)) a.aircraft = each;
+            return a.aircraft != null;
+        }, 1200);
+        s.settle("belts: the aircraft stands on its pad and is looked over", 320);
+        s.step("belts: finished", () -> {
+            s.soft("belts / with a belt laid the other way round the aircraft is finished all the same: a ship on its pad, nothing left standing and nothing dropped, and it lacks no part",
+                    a.aircraft != null && !a.aircraft.isRemoved() && level.getBlockState(a.pad.above()).isAir() && dropped.get().isEmpty() && a.aircraft.lacks.isEmpty(),
+                    "aircraft " + a.aircraft + "; on the pad " + level.getBlockState(a.pad.above()) + "; dropped: [" + dropped.get() + "]; lacks " + (a.aircraft == null ? "?" : a.aircraft.lacks));
+        });
+    }
+
+    private static String value(net.minecraft.world.level.block.state.BlockState state, String name) {
+        for (final net.minecraft.world.level.block.state.properties.Property<?> property : state.getProperties()) if (property.getName().equals(name)) return valueOf(state, property);
+        return "";
+    }
+
+    private static <T extends Comparable<T>> String valueOf(net.minecraft.world.level.block.state.BlockState state, net.minecraft.world.level.block.state.properties.Property<T> property) {
+        return property.getName(state.getValue(property));
+    }
+
+    private static net.minecraft.world.level.block.state.BlockState with(net.minecraft.world.level.block.state.BlockState state, String name, String value) {
+        for (final net.minecraft.world.level.block.state.properties.Property<?> property : state.getProperties()) if (property.getName().equals(name)) return withValue(state, property, value);
+        throw new AssertionError(state + " has no property " + name);
+    }
+
+    private static <T extends Comparable<T>> net.minecraft.world.level.block.state.BlockState withValue(net.minecraft.world.level.block.state.BlockState state, net.minecraft.world.level.block.state.properties.Property<T> property, String value) {
+        return state.setValue(property, property.getValue(value).orElseThrow(() -> new AssertionError(property + " has no value " + value)));
     }
 
     private static void facilities(Script s, ServerLevel level) {

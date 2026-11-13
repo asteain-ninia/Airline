@@ -210,6 +210,27 @@ public final class Flights {
         if (available()) Shipyard.removed(level, aircraft);
     }
 
+    /** The blocks of the design that is being built on an airfield's own pad: where each stands in the world and how, bottom layer first (the order a builder goes by). */
+    public static java.util.List<java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState>> siteBlocks(ServerLevel level, com.asteain.airline.colony.BuildingAirfield airfield) {
+        final java.util.List<java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState>> blocks = new java.util.ArrayList<>();
+        final BlockPos base = airfield.pad().above();
+        if (!available() || !(level.getBlockEntity(base) instanceof AircraftBlockEntity site)) return blocks;
+        final java.util.Map<BlockPos, Shipyard.Part> parts = Shipyard.parts(level, AircraftType.of(site.type), Shipyard.turn(airfield.padHeading()));
+        if (parts == null) return blocks;
+        parts.forEach((part, wanted) -> {
+            if (!part.equals(BlockPos.ZERO)) blocks.add(java.util.Map.entry(base.offset(part), wanted.state()));
+        });
+        blocks.sort(java.util.Comparator.<java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState>>comparingInt(block -> block.getKey().getY())
+                .thenComparingInt(block -> block.getKey().getX()).thenComparingInt(block -> block.getKey().getZ()));
+        return blocks;
+    }
+
+    /** The whole belt a block of a building site belongs to, from its start to its end (null: no belt of a site). */
+    @org.jetbrains.annotations.Nullable
+    public static java.util.List<java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState>> beltAt(ServerLevel level, BlockPos pos) {
+        return available() ? Shipyard.beltAt(level, pos) : null;
+    }
+
     /** How many blocks of its design an aircraft that is being built still lacks (-1: the design cannot be read). */
     public static int buildingLacks(ServerLevel level, AircraftBlockEntity aircraft) {
         return available() ? Shipyard.missing(level, aircraft.getBlockPos(), AircraftType.of(aircraft.type), Shipyard.turnAt(level, aircraft.yard)) : -1;

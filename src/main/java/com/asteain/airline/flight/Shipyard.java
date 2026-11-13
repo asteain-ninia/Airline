@@ -53,7 +53,9 @@ final class Shipyard {
         /** Whether what stands there is this part: the same block, and for a device the same setting of what the design names. */
         boolean is(BlockState there) {
             if (there.getBlock() != state.getBlock()) return false;
-            if (named.isEmpty() || !device()) return true;
+            // A belt between the same two shafts is the same belt whichever shaft it was begun from (laid by hand, it may
+            // run the other way round than the design has it: its start, its heading and its slope are then all the opposite).
+            if (named.isEmpty() || !device() || isBelt(there)) return true;
             for (final Property<?> property : there.getProperties()) {
                 final String wanted = named.get(property.getName());
                 // (What a device changes by itself while it works is not asked about.)
@@ -149,6 +151,63 @@ final class Shipyard {
         int missing = 0;
         for (final Map.Entry<BlockPos, Part> part : parts.entrySet()) if (!part.getValue().is(level.getBlockState(base.offset(part.getKey())))) missing++;
         return missing;
+    }
+
+    // ---- belts -------------------------------------------------------------------------------------------------
+
+    static boolean isBelt(BlockState state) {
+        return "create:belt".equals(state.getBlock().builtInRegistryHolder().key().location().toString());
+    }
+
+    /** What a state has set for the property of this name ("" where it has none). */
+    static String value(BlockState state, String name) {
+        for (final Property<?> property : state.getProperties()) if (property.getName().equals(name)) return Part.name(state, property);
+        return "";
+    }
+
+    /** The next segment of a belt after this one (or before it), as Create lays belts; null at the belt's end. */
+    @Nullable
+    private static BlockPos nextOfBelt(BlockState state, BlockPos pos, boolean forward) {
+        final String part = value(state, "part"), slope = value(state, "slope");
+        final net.minecraft.core.Direction facing = net.minecraft.core.Direction.byName(value(state, "facing"));
+        if (facing == null || part.equals(forward ? "end" : "start")) return null;
+        final int step = forward ? 1 : -1;
+        if (slope.equals("vertical")) return pos.above(facing.getAxisDirection() == net.minecraft.core.Direction.AxisDirection.POSITIVE ? step : -step);
+        final BlockPos along = pos.relative(facing, step);
+        return slope.equals("upward") ? along.above(step) : slope.equals("downward") ? along.below(step) : along;
+    }
+
+    /**
+     * The whole belt that a block of a building site belongs to, from its start to its end: where each segment stands in
+     * the world and how the design has it (turned to the pad's heading). Null where {@code pos} is no belt of a site.
+     */
+    @Nullable
+    static List<Map.Entry<BlockPos, BlockState>> beltAt(ServerLevel level, BlockPos pos) {
+        final com.minecolonies.api.colony.IColony colony = com.minecolonies.api.colony.IColonyManager.getInstance().getColonyByPosFromWorld(level, pos);
+        if (colony == null) return null;
+        for (final com.minecolonies.api.colony.buildings.IBuilding building : colony.getServerBuildingManager().getBuildings().values()) {
+            if (!(building instanceof BuildingAirfield airfield)) continue;
+            final BlockPos base = airfield.pad().above();
+            if (!level.isLoaded(base) || !(level.getBlockEntity(base) instanceof AircraftBlockEntity site) || !airfield.pad().equals(site.yard) || !AircraftType.ALL.containsKey(site.type)) continue;
+            final Map<BlockPos, Part> parts = parts(level, AircraftType.of(site.type), turn(airfield.padHeading()));
+            BlockPos at = pos.subtract(base);
+            if (parts == null || !parts.containsKey(at) || !isBelt(parts.get(at).state())) continue;
+            // Back to the belt's start, then along it to its end.
+            for (int guard = 0; guard < 64; guard++) {
+                final BlockPos before = nextOfBelt(parts.get(at).state(), at, false);
+                if (before == null) break;
+                if (!parts.containsKey(before) || !isBelt(parts.get(before).state())) return null;
+                at = before;
+            }
+            final List<Map.Entry<BlockPos, BlockState>> belt = new ArrayList<>();
+            for (int guard = 0; guard < 64 && at != null; guard++) {
+                if (!parts.containsKey(at) || !isBelt(parts.get(at).state())) return null;
+                belt.add(Map.entry(base.offset(at), parts.get(at).state()));
+                at = nextOfBelt(parts.get(at).state(), at, true);
+            }
+            return belt;
+        }
+        return null;
     }
 
     // ---- keeping an aircraft as it was built --------------------------------------------------------------------
