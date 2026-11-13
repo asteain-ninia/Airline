@@ -546,6 +546,51 @@ final class FlightSuite {
                     a.aircraft != null && !a.aircraft.isRemoved() && level.getBlockState(a.pad.above()).isAir() && dropped.get().isEmpty() && a.aircraft.lacks.isEmpty(),
                     "aircraft " + a.aircraft + "; on the pad " + level.getBlockState(a.pad.above()) + "; dropped: [" + dropped.get() + "]; lacks " + (a.aircraft == null ? "?" : a.aircraft.lacks));
         });
+        // The aircraft at home with a belt gone: the belt is laid again whole, and only when the racks have all of it.
+        final TileEntityRack[] rack = new TileEntityRack[1];
+        final List<BlockPos> belt = new ArrayList<>();
+        final net.minecraft.world.item.Item connector = net.minecraft.core.registries.BuiltInRegistries.ITEM.get(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("create", "belt_connector"));
+        final net.minecraft.world.item.Item shaft = net.minecraft.core.registries.BuiltInRegistries.ITEM.get(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("create", "shaft"));
+        final java.util.function.IntSupplier standing = () -> {
+            int count = 0;
+            for (final BlockPos segment : belt)
+                if (net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(level.getBlockState(Flights.partOf(a.aircraft, segment)).getBlock()).toString().equals("create:belt")) count++;
+            return count;
+        };
+        s.step("belts: a belt of the aircraft is taken out", () -> {
+            rack[0] = Fixture.rack(level, a.airfield, a.hut.offset(-2, 0, 0));
+            belt.addAll(Flights.beltsOf(level, design()).get(0));
+            for (final BlockPos segment : belt) level.removeBlock(Flights.partOf(a.aircraft, segment), false);
+        });
+        s.settle("belts: the belt is gone from the aircraft", 5);
+        s.step("belts: nothing for it in the racks, then not all of it", () -> {
+            // (The shafts a broken belt leaves on its ends are taken away too: both are to come from the racks.)
+            for (final BlockPos segment : belt) level.removeBlock(Flights.partOf(a.aircraft, segment), false);
+            int[] fixed = Flights.maintain(level, a.aircraft);
+            s.soft("belts / an aircraft at home whose belt is gone lacks one belt and two shafts while the racks have none, and no segment is put in",
+                    fixed[0] == 0 && standing.getAsInt() == 0 && Integer.valueOf(1).equals(a.aircraft.lacks.get("create:belt")) && Integer.valueOf(2).equals(a.aircraft.lacks.get("create:shaft")),
+                    "put right " + fixed[0] + ", segments standing " + standing.getAsInt() + ", lacks " + a.aircraft.lacks);
+            Fixture.stock(rack[0], connector, 1);
+            Fixture.stock(rack[0], shaft, 1);
+            fixed = Flights.maintain(level, a.aircraft);
+            s.soft("belts / with the belt and only one shaft in the racks nothing is put in and nothing is taken off the racks: it lacks one shaft",
+                    fixed[0] == 0 && standing.getAsInt() == 0 && !a.aircraft.lacks.containsKey("create:belt") && Integer.valueOf(1).equals(a.aircraft.lacks.get("create:shaft"))
+                            && Fixture.count(a.airfield, connector) == 1 && Fixture.count(a.airfield, shaft) == 1,
+                    "put right " + fixed[0] + ", segments standing " + standing.getAsInt() + ", lacks " + a.aircraft.lacks + "; racks: belts " + Fixture.count(a.airfield, connector) + ", shafts " + Fixture.count(a.airfield, shaft));
+            // A shaft that stands on an end of the belt (as a broken belt leaves it) is the other one.
+            level.setBlock(Flights.partOf(a.aircraft, belt.get(belt.size() - 1)),
+                    net.minecraft.core.registries.BuiltInRegistries.BLOCK.get(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("create", "shaft")).defaultBlockState(), 3);
+            fixed = Flights.maintain(level, a.aircraft);
+            s.soft("belts / with a shaft standing on one end and the belt and one shaft in the racks, the belt is laid again whole: every segment at once, for one belt and one shaft",
+                    fixed[0] == belt.size() && standing.getAsInt() == belt.size() && a.aircraft.lacks.isEmpty() && Fixture.count(a.airfield, connector) == 0 && Fixture.count(a.airfield, shaft) == 0,
+                    "put right " + fixed[0] + " of " + belt.size() + ", segments standing " + standing.getAsInt() + ", lacks " + a.aircraft.lacks + "; racks: belts " + Fixture.count(a.airfield, connector) + ", shafts " + Fixture.count(a.airfield, shaft));
+        });
+        s.settle("belts: the belt laid again stands for a while", 60);
+        s.step("belts: laid again", () -> {
+            final int[] fixed = Flights.maintain(level, a.aircraft);
+            s.soft("belts / the belt laid again stands, and the aircraft is left as it is", standing.getAsInt() == belt.size() && fixed[0] == 0 && fixed[1] == 0 && a.aircraft.lacks.isEmpty(),
+                    "segments standing " + standing.getAsInt() + " of " + belt.size() + "; put right " + fixed[0] + ", taken out " + fixed[1] + ", lacks " + a.aircraft.lacks);
+        });
     }
 
     private static String value(net.minecraft.world.level.block.state.BlockState state, String name) {

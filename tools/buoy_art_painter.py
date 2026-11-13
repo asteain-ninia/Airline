@@ -1,4 +1,4 @@
-"""空路ブイ。Python 3 + Pillow。実行: python buoy.py OUT_DIR VANILLA_DIR"""
+"""空路ブイの模型と絵を描く(Codex の作)。Python 3 + Pillow。呼ぶのは tools/make_buoy_art.py。"""
 import argparse
 import json
 from pathlib import Path

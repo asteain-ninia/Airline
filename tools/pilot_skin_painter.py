@@ -1,9 +1,8 @@
 """飛行士のスキンの絵。MineColonies の市民のスキン(128×64)の上に、飛行士の服を描く。
 
-絵を描いたのは Codex(gpt-6-astra)。依頼文と答えは、ColonyPatchServer の design/pilot-skin-2026-10-11/codex/ にある
-(brief.md、answer-1.md)。このファイルは、その答えのコードを、そのまま置いたもの(この先頭の説明だけ足した)。
+絵を描いたのは Codex。このファイルは、Codex の書いたコードをそのまま置いたもの。
 
-使う側: tools/make_pilot_skins.py(ゲームに入れる絵を書き出す)、design/review-2026-10-11/pilot.py(ビューアー)。
+使う側: tools/make_pilot_skins.py(ゲームに入れる絵を書き出す)。
 """
 """MineColonies の飛行士スキン。依存は Pillow のみ。"""
 from PIL import Image

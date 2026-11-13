@@ -225,6 +225,18 @@ public final class Flights {
         return blocks;
     }
 
+    /** The belts of a design, each as the places of its segments in the design from start to end. */
+    public static java.util.List<java.util.List<BlockPos>> beltsOf(ServerLevel level, String design) {
+        final java.util.List<java.util.List<BlockPos>> belts = new java.util.ArrayList<>();
+        final java.util.Map<BlockPos, Shipyard.Part> parts = available() ? Shipyard.parts(level, AircraftType.of(design)) : null;
+        if (parts == null) return belts;
+        for (final BlockPos part : new java.util.TreeSet<>(parts.keySet())) {
+            final java.util.List<BlockPos> belt = Shipyard.beltOf(parts, part);
+            if (belt != null && belt.get(0).equals(part)) belts.add(belt);
+        }
+        return belts;
+    }
+
     /** The whole belt a block of a building site belongs to, from its start to its end (null: no belt of a site). */
     @org.jetbrains.annotations.Nullable
     public static java.util.List<java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState>> beltAt(ServerLevel level, BlockPos pos) {

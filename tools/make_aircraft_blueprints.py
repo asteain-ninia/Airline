@@ -3,13 +3,11 @@
     python tools/make_aircraft_blueprints.py
 
 機体の型ごとに 1 つ、src/main/resources/blueprints/airline/airfield/aircraft/<型>.blueprint を書く。
-MineColonies の「飾り」の設計図として、空路 MOD の建築パック(Airline)に入る。機体ブロックを台の真ん中に置くと、
+MineColonies の「飾り」の設計図として、空路 MOD の建築パック(Airline)に入る。飛行場の窓の「機体」のページで建造を頼むと、
 MOD がこの設計図の建築の依頼を出す(flight/Shipyard.java)。基準の点は機体ブロック、機首は +x(東)。
 
-型のブロックの並びの出どころ:
-    small       tools/aircraft_small.json(flight/AircraftType.java の small() と同じ並び。機体ブロックを除く全部。
-                small() を変えたら、このファイルも変える。合っていることは、試験の場面 yard が確かめる)
-    それ以外    src/main/resources/airline_aircraft/<型>.json(MOD が読むものと同じファイル)
+型のブロックの並びは src/main/resources/airline_aircraft/<型>.json から読む(MOD が読むものと同じファイル)。
+型を足したり直したりしたら、この道具で設計図を作り直す。
 
 nbtlib が要る(make_blueprint.py と同じ)。
 """
