@@ -446,6 +446,7 @@ final class FlightController {
         be.phase = Phase.RETREAT;
         resume(be, rt, net);
         tellColony(c.level, be, "flight.note.rescued");
+        reached(c.level, be, "rescue");
     }
 
     /** Whether fuel is to be carried now: the pilot has some in its hands, or (with empty hands) the tank is not well filled. */
@@ -462,6 +463,12 @@ final class FlightController {
     }
 
     /** Tells the managers of the aircraft's home colony (and the log, and the status command). */
+    /** The colony this aircraft is at home in has reached something (see {@link com.asteain.airline.colony.Milestones}). */
+    private static void reached(ServerLevel level, AircraftBlockEntity be, String key) {
+        final BuildingAirfield home = Cargo.airfieldAt(level, be.home);
+        if (home != null) com.asteain.airline.colony.Milestones.reached(level, home.getColony().getID(), key);
+    }
+
     static void tellColony(ServerLevel level, AircraftBlockEntity be, String key, Object... args) {
         final Component text = Component.translatable("commands." + Airline.MOD_ID + "." + key, args);
         be.note = text.getString();
@@ -1764,6 +1771,7 @@ final class FlightController {
         reroute(be, rt, net);
         // (Called off by it: the colony is told why when the aircraft is back.)
         if (be.cancelled && !before) be.cancelNote = "flight.note.cancelled_too_high";
+        reached(c.level, be, "too_high");
     }
 
     /** Back at the point behind the blocked line: another way to the destination, else home, else wait here. */
@@ -2264,6 +2272,7 @@ final class FlightController {
         be.manifest.values().removeIf(count -> count <= 0);
         be.settled = true;
         if (delivered == 0) be.quietUntil = level.getGameTime() + Cargo.quietTicks();
+        else reached(level, be, "delivery");
         ledger.log(String.format("colony %d -> colony %d: delivered %d, carried back %d", be.homeColony, be.freightColony, delivered, kept));
         be.note = "delivered " + delivered + ", carrying back " + kept;
         be.setChanged();

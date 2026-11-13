@@ -1,0 +1,27 @@
+{
+  "parent": "airline:airline/large_airfield",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "display": {
+    "title": {
+      "translate": "advancements.airline.oonagi.title"
+    },
+    "description": {
+      "translate": "advancements.airline.oonagi.description"
+    },
+    "icon": {
+      "count": 1,
+      "id": "minecraft:heart_of_the_sea"
+    },
+    "frame": "challenge",
+    "hidden": false
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ]
+}

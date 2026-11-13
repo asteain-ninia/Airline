@@ -34,7 +34,7 @@ for _task in SHIPS:
 # 全部の場面(2026-10-15 の c120m の並びに、設計図から建てる場面 facilities を足した)。中型機の場面は、中型機 stratus で飛ばす
 # (それまでは、こかぜに中型の印を付けただけの代役 ColonyPatchServer/design/classes-2026-10-14/kokaze_medium.json)。
 ALL = (["classes@stratus", "facilities@stratus", "items", "runNetwork", "runAirfield", "runAirfieldReload", "runAirfieldRemoved",
-        "yard", "belts", "trip", "ceiling", "direct", "three", "traffic", "detour", "cargo", "carry", "tour", "routes", "far", "faults", "crash", "ground", "lost", "hindered", "fuel", "fetch",
+        "yard", "belts", "milestones", "trip", "ceiling", "direct", "three", "traffic", "detour", "cargo", "carry", "tour", "routes", "far", "faults", "crash", "ground", "lost", "hindered", "fuel", "fetch",
         "reopen1", "reopen2", "reopen3", "reopenc1", "reopenc2", "reopenc3", "reopenc4"] + SHIPS)
 # (原型・白帆型で飛ばす場面は、2 つの型を外したので無くした。2026-10-19)
 

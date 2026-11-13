@@ -1,0 +1,98 @@
+{
+  "max-occurrences": 1,
+  "name": "airline.quests.airfield",
+  "objectives": [
+    {
+      "type": "minecolonies:dialogue",
+      "target": 0,
+      "text": "airline.quests.airfield.obj0",
+      "options": [
+        {
+          "answer": "airline.quests.airfield.obj0.answer0",
+          "result": {
+            "type": "minecolonies:advanceobjective",
+            "go-to": 1
+          }
+        },
+        {
+          "answer": "airline.quests.airfield.obj0.answer1",
+          "result": {
+            "type": "minecolonies:return"
+          }
+        }
+      ]
+    },
+    {
+      "type": "minecolonies:buildbuilding",
+      "details": {
+        "type": "airline:airfield",
+        "count-existing": true,
+        "lvl": 1,
+        "next-objective": 2,
+        "qty": 1,
+        "target": 0
+      }
+    },
+    {
+      "type": "minecolonies:dialogue",
+      "target": 0,
+      "text": "airline.quests.airfield.obj2",
+      "unlocks-rewards": [
+        0,
+        1
+      ],
+      "options": [
+        {
+          "answer": "airline.quests.airfield.obj2.answer0",
+          "result": {
+            "type": "minecolonies:advanceobjective",
+            "go-to": 3
+          }
+        }
+      ]
+    }
+  ],
+  "parents": [],
+  "rewards": [
+    {
+      "type": "minecolonies:item",
+      "details": {
+        "item": {
+          "count": 32,
+          "id": "minecraft:charcoal"
+        }
+      }
+    },
+    {
+      "type": "minecolonies:item",
+      "details": {
+        "item": {
+          "count": 4,
+          "id": "airline:buoy_1"
+        }
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "type": "minecolonies:state",
+      "state": {
+        "match": {
+          "type": "minecolonies:warehouse",
+          "level": 1
+        },
+        "path": "buildingManager/buildings"
+      }
+    },
+    {
+      "type": "minecolonies:citizen",
+      "state": {
+        "match": {
+          "job": {
+            "type": "minecolonies:deliveryman"
+          }
+        }
+      }
+    }
+  ]
+}

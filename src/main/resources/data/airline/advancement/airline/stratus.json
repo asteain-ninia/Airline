@@ -1,0 +1,27 @@
+{
+  "parent": "airline:airline/medium_airfield",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "display": {
+    "title": {
+      "translate": "advancements.airline.stratus.title"
+    },
+    "description": {
+      "translate": "advancements.airline.stratus.description"
+    },
+    "icon": {
+      "count": 1,
+      "id": "minecraft:white_banner"
+    },
+    "frame": "goal",
+    "hidden": false
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ]
+}

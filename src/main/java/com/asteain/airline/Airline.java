@@ -287,6 +287,8 @@ public final class Airline {
             if (event.getServer().getTickCount() % 100 == 0) PackPlace.mend();
         });
         NeoForge.EVENT_BUS.addListener(RouteNetwork::onNeighborNotify);
+        // What the colonies have reached with their air routes, as advancements of their owners and officers.
+        NeoForge.EVENT_BUS.addListener(com.asteain.airline.colony.Milestones::onServerTick);
         // The lines of the network for the players' maps (JourneyMap, when they have it).
         NeoForge.EVENT_BUS.addListener(com.asteain.airline.route.RouteMap::onServerTick);
         NeoForge.EVENT_BUS.addListener(com.asteain.airline.route.RouteMap::onLogin);
@@ -329,6 +331,7 @@ public final class Airline {
             com.ldtteam.structurize.placement.handlers.placement.PlacementHandlers.add(new com.asteain.airline.flight.BeltPlacement());
             // A deleted colony wants nothing any more.
             IMinecoloniesAPI.getInstance().getEventBus().subscribe(ColonyDeletedModEvent.class, deleted -> {
+                if (deleted.getColony().getWorld() instanceof ServerLevel level) com.asteain.airline.colony.Milestones.forget(level, deleted.getColony().getID());
                 if (deleted.getColony().getWorld() instanceof ServerLevel level)
                     WantLedger.get(level.getServer()).forget(WantLedger.Key.of(deleted.getColony()));
             });

@@ -1,0 +1,27 @@
+{
+  "parent": "airline:airline/delivery",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "display": {
+    "title": {
+      "translate": "advancements.airline.round.title"
+    },
+    "description": {
+      "translate": "advancements.airline.round.description"
+    },
+    "icon": {
+      "count": 1,
+      "id": "airline:buoy_3"
+    },
+    "frame": "challenge",
+    "hidden": false
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ]
+}

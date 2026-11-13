@@ -1,0 +1,27 @@
+{
+  "parent": "airline:airline/arrival",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "display": {
+    "title": {
+      "translate": "advancements.airline.rescue.title"
+    },
+    "description": {
+      "translate": "advancements.airline.rescue.description"
+    },
+    "icon": {
+      "count": 1,
+      "id": "minecraft:charcoal"
+    },
+    "frame": "task",
+    "hidden": true
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ]
+}

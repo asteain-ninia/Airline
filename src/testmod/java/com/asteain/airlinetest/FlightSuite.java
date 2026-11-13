@@ -278,6 +278,8 @@ final class FlightSuite {
         Script s = new Script();
         s.label = "flight: " + scene;
         ServerLevel level = server.overworld();
+        // What the colonies have reached is looked at now and then, as it is while players are in the game.
+        s.monitor(() -> { if (level.getGameTime() % 100 == 0) com.asteain.airline.colony.Milestones.look(level); });
         // Scheduled flights: a day on every pad is far too long for a check. The cargo scene looks at the berth itself.
         com.asteain.airline.flight.Cargo.berthForChecks(scene.equals("cargo") ? BERTH_LONG : BERTH);
         // The pilot carries the goods in the two scenes that are about that; in the others they move by themselves, as
@@ -317,6 +319,7 @@ final class FlightSuite {
             case "facilities" -> facilities(s, level);
             case "items" -> items(s, level);
             case "belts" -> belts(s, level);
+            case "milestones" -> milestones(s, level);
             default -> throw new AssertionError("unknown scene " + scene);
         }
         return s;
@@ -609,6 +612,69 @@ final class FlightSuite {
 
     private static <T extends Comparable<T>> net.minecraft.world.level.block.state.BlockState withValue(net.minecraft.world.level.block.state.BlockState state, net.minecraft.world.level.block.state.properties.Property<T> property, String value) {
         return state.setValue(property, property.getValue(value).orElseThrow(() -> new AssertionError(property + " has no value " + value)));
+    }
+
+    /**
+     * What a colony has reached with its air routes, and the advancements of it. Reaching is the colony's (read off how it
+     * stands, or told from where it happens) and is looked at without any player; giving is tried on the checks' own player.
+     * And the two quests of the mod are among the quests MineColonies has loaded.
+     */
+    private static boolean lookedHas(ServerLevel level, Field a, String key) {
+        com.asteain.airline.colony.Milestones.look(level);
+        return com.asteain.airline.colony.Milestones.of(level, a.colony.getID()).contains(key);
+    }
+
+    private static void milestones(Script s, ServerLevel level) {
+        Field a = new Field(HUT_A);
+        addField(s, level, a, "milestones");
+        final java.util.function.Supplier<java.util.Set<String>> has = () -> com.asteain.airline.colony.Milestones.of(level, a.colony.getID());
+        s.step("milestones: the advancements and the quests are loaded; what the colony has reached", () -> {
+            // (The hut was set down, not built: an airfield counts from level 1.)
+            s.soft("milestones / an airfield that is not built yet is not reached", !lookedHas(level, a, "airfield"), "reached " + has.get());
+            a.airfield.setBuildingLevel(1);
+            final List<String> lost = new ArrayList<>(), orphans = new ArrayList<>();
+            for (final String key : com.asteain.airline.colony.Milestones.KEYS) {
+                final net.minecraft.advancements.AdvancementHolder holder = level.getServer().getAdvancements().get(com.asteain.airline.colony.Milestones.advancement(key));
+                if (holder == null) lost.add(key);
+                else if (holder.value().parent().isEmpty() || level.getServer().getAdvancements().get(holder.value().parent().get()) == null) orphans.add(key + " <- " + holder.value().parent());
+            }
+            s.soft("milestones / every advancement of the mod is loaded, and each hangs on an advancement that is loaded (the first on MineColonies' courier's hut)",
+                    lost.isEmpty() && orphans.isEmpty(), "not loaded: " + lost + "; parent not loaded: " + orphans);
+            final List<String> quests = new ArrayList<>();
+            for (final net.minecraft.resources.ResourceLocation id : com.minecolonies.api.quests.IQuestManager.GLOBAL_SERVER_QUESTS.keySet()) if (id.getNamespace().equals(Airline.MOD_ID)) quests.add(id.toString());
+            java.util.Collections.sort(quests);
+            s.note("OBS milestones: MineColonies has loaded " + com.minecolonies.api.quests.IQuestManager.GLOBAL_SERVER_QUESTS.size() + " quests; of the mod: " + quests);
+            s.soft("milestones / MineColonies has loaded the mod's two quests", quests.equals(List.of("airline:airfield", "airline:anchorage")), "loaded: " + quests);
+
+            com.asteain.airline.colony.Milestones.look(level);
+            s.soft("milestones / looked at as it stands, a colony with an airfield and an aircraft at home has reached those two and nothing else",
+                    has.get().equals(java.util.Set.of("airfield", "aircraft")), "reached " + has.get());
+            // What leaves no trace is told from where it happens; what is no advancement is not taken.
+            com.asteain.airline.colony.Milestones.reached(level, a.colony.getID(), "rescue");
+            com.asteain.airline.colony.Milestones.reached(level, a.colony.getID(), "no-such-thing");
+            s.soft("milestones / what is told from where it happens is kept, and what is no advancement of the mod is not",
+                    has.get().equals(java.util.Set.of("airfield", "aircraft", "rescue")), "reached " + has.get());
+            // Giving: the checks' own player (no real player is in a dedicated server's checks).
+            final net.minecraft.server.level.ServerPlayer player = (net.minecraft.server.level.ServerPlayer) Fixture.owner(level);
+            String gave;
+            try {
+                final int first = com.asteain.airline.colony.Milestones.give(player, level, a.colony.getID()), again = com.asteain.airline.colony.Milestones.give(player, level, a.colony.getID());
+                boolean done = true;
+                for (final String key : has.get())
+                    done &= player.getAdvancements().getOrStartProgress(level.getServer().getAdvancements().get(com.asteain.airline.colony.Milestones.advancement(key))).isDone();
+                final boolean other = player.getAdvancements().getOrStartProgress(level.getServer().getAdvancements().get(com.asteain.airline.colony.Milestones.advancement("oonagi"))).isDone();
+                gave = "given " + first + ", then " + again + "; all done " + done + "; one not reached done " + other;
+                // (NeoForge gives a fake player no advancements: with one, giving cannot be looked at here.)
+                if (player instanceof net.neoforged.neoforge.common.util.FakePlayer && first == 0) s.note("OBS milestones: giving advancements cannot be checked with a fake player (" + gave + ")");
+                else s.soft("milestones / a player is given the advancements of what the colony has reached, once, and no other", first == 3 && again == 0 && done && !other, gave);
+            } catch (RuntimeException e) {
+                s.note("OBS milestones: giving advancements to the checks' player could not be tried (" + e + ")");
+            }
+        });
+        s.step("milestones: kept over saving", () -> {
+            final net.minecraft.nbt.CompoundTag saved = com.asteain.airline.colony.Milestones.get(level.getServer()).save(new net.minecraft.nbt.CompoundTag(), level.registryAccess());
+            s.soft("milestones / what the colonies have reached is written to the save", saved.toString().contains("rescue") && saved.toString().contains("|" + a.colony.getID()), saved.toString());
+        });
     }
 
     private static void facilities(Script s, ServerLevel level) {
@@ -1639,6 +1705,7 @@ final class FlightSuite {
             s.soft("fuel / with enough fuel brought to it the aircraft takes up its flight again and lands where it was going; the pilot gets off there alive",
                     a.pad.equals(a.aircraft.at) && r != null && r[4] > 0 && r[6] <= 1.5 && a.pilot.isAlive() && Boarding.state(a.pilot) == Boarding.State.NONE,
                     "at " + a.aircraft.at + ", " + at(r) + ", pilot " + Boarding.state(a.pilot) + " | " + a.aircraft.note);
+            s.soft("fuel / the colony has reached the rescue", com.asteain.airline.colony.Milestones.of(level, a.colony.getID()).containsAll(List.of("rescue")), "reached " + com.asteain.airline.colony.Milestones.of(level, a.colony.getID()));
             s.note("OBS fuel: " + a.log.size() + " changes of phase on the flight home: " + String.join(" / ", a.log.stream().map(l -> l.replaceAll(".*?([A-Z_]+ -> [A-Z_]+).*", "$1")).toList()));
         });
     }
@@ -1751,6 +1818,7 @@ final class FlightSuite {
                     String.format("highest y = %.1f, line at y = %.1f", peak[0], line.height()));
             s.soft("ceiling / it keeps the line from its class (even with the ceilings off)", line.tooHigh(ShipClass.SMALL) && !line.opens(ShipClass.SMALL), String.valueOf(line.state()));
             s.soft("ceiling / it came back down onto pad A, within 1.5 of its middle", a.pad.equals(a.aircraft.at) && r != null && r[4] > 0 && r[6] <= 1.5, "at " + a.aircraft.at + " " + at(r));
+            s.soft("ceiling / the colony has reached the climb that was given up", com.asteain.airline.colony.Milestones.of(level, a.colony.getID()).containsAll(List.of("aircraft", "too_high")), "reached " + com.asteain.airline.colony.Milestones.of(level, a.colony.getID()));
             s.soft("ceiling / the pilot is alive and off the aircraft", a.pilot.isAlive() && Boarding.state(a.pilot) == Boarding.State.NONE, "state " + Boarding.state(a.pilot));
             s.soft("ceiling / the colony is told the line was too high", a.aircraft.note.contains("too high"), a.aircraft.note);
             Fixture.airfieldReachChunks(3, 3, 3, 3, 3);
@@ -2520,6 +2588,7 @@ final class FlightSuite {
             s.soft("cargo / 7: B's shortage is gone from the ledger, and nothing counts as on its way to B any more", ledger.wantedAutomatically(keyB, Items.IRON_INGOT) == 0 && ledger.covered(keyB, Items.IRON_INGOT) == 0
                     && ledger.entries().stream().noneMatch(e -> e.key().equals(keyB)), "before B's airfield looked again: short of " + before + ", on the way " + coveredBefore + "; now short of " + ledger.wantedAutomatically(keyB, Items.IRON_INGOT)
                     + ", on the way " + ledger.covered(keyB, Items.IRON_INGOT));
+            s.soft("cargo / colony A has reached the arrival at another colony and the delivery", com.asteain.airline.colony.Milestones.of(level, a.colony.getID()).containsAll(List.of("aircraft", "arrival", "delivery")), "reached " + com.asteain.airline.colony.Milestones.of(level, a.colony.getID()));
             s.soft("cargo / 7: no iron was made or lost, counted at the very end", all == n[0], "now " + all + " (A warehouse " + Fixture.count(store[0], Items.IRON_INGOT) + ", A racks " + iron(a.airfield.getItemHandlerCap()) + ", hold " + hold
                     + ", B stash " + iron(store[3].getItemHandlerCap()) + ", B warehouse " + Fixture.count(store[1], Items.IRON_INGOT) + ", B courier " + carried + ", B town hall " + hall + ", lying on the ground " + lying + "), at the start " + n[0]);
             // Scene 6: a dedicated server without players never has an active colony, so this is the usual case here.
@@ -2723,6 +2792,7 @@ final class FlightSuite {
             s.soft("tour / four take-offs (out, on twice, home), none before a whole berth on the pad", a.cargoTakeoffs == 4 && a.shortestBerth >= BERTH,
                     a.cargoTakeoffs + " take-offs, shortest stay " + a.shortestBerth);
             s.soft("tour / the pilot is alive and off the aircraft at home", a.pilot.isAlive() && Boarding.state(a.pilot) == Boarding.State.NONE, "pilot at " + a.pilot.position());
+            s.soft("tour / the colony has reached the round", com.asteain.airline.colony.Milestones.of(level, a.colony.getID()).containsAll(List.of("arrival", "delivery", "round")), "reached " + com.asteain.airline.colony.Milestones.of(level, a.colony.getID()));
             for (String line : ledger.history()) s.note("OBS tour history: " + line);
             // A tavern's visitor in a colony joined to others by air arrives at its airfield.
             final AbstractBuilding tavern = Fixture.placeHut(level, a.colony, ModBlocks.blockHutTavern, a.hut.offset(-12, 0, 8));

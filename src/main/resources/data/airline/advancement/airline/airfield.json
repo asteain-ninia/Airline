@@ -1,0 +1,27 @@
+{
+  "parent": "minecolonies:production/build_delivery_person",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "display": {
+    "title": {
+      "translate": "advancements.airline.airfield.title"
+    },
+    "description": {
+      "translate": "advancements.airline.airfield.description"
+    },
+    "icon": {
+      "count": 1,
+      "id": "airline:blockhutairfield"
+    },
+    "frame": "task",
+    "hidden": false
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ]
+}
