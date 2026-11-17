@@ -408,7 +408,7 @@
 - 回転数:燃えている間 32。`getGeneratedSpeed() = convertToDirection(32 ×(回転の向きの設定が 0 なら +1、それ以外 −1), facing) ×(過熱なら 2)`。`convertToDirection` は、向きが正(東・南)ならそのまま、負(西・北)なら符号を反転。【確認:S `PortableEngineBlockEntity` 103–109 行・198 行、X `create/…/KineticBlockEntity.convertToDirection` 466–468 行】
 - 回転の向きの設定はブロックエンティティの `movementDirection`(0 = 時計回り、1 = 反時計回り)。点火のとき、つながった先がすでに逆向きに回っていたら、自分で設定を切り替えて合わせる。【確認:同 76–86 行、185–196 行】
 - **過熱の条件**:いま燃やし始めた燃料が、Create の「ブレイズバーナーを過熱させる燃料」(データマップ `SUPERHEATED_BLAZE_BURNER_FUELS`。ブレイズケーキなど)であること。その 1 個が燃えている間だけ 64 RPM。【確認:同 167–181 行、449–451 行、S `neoforge/service/NeoForgeSimItemService` 15–19 行】
-- 過熱かどうかを決め直すのは、燃える時間が 0 になって、燃料の枠から次の 1 個を取るときだけ。燃える時間が 0 になると、過熱は消える。燃える時間を外から書き足しても(`setCurrentBurnTime`)、過熱かどうかは変わらない。【確認:S `PortableEngineBlockEntity.tick`、`setCurrentBurnTime`】
+- エンジンが過熱かどうかを決め直すのは、燃える時間が 0 になって、燃料の枠から次の 1 個を取るときだけ(ケーキをかじって足すときは変わらない)。燃える時間が 0 になると、過熱は消える。燃える時間を外から書き足しても(`setCurrentBurnTime`)、過熱かどうかは変わらない。【確認:S `PortableEngineBlockEntity.tick`、`setCurrentBurnTime`】
 - 応力の容量:1 RPM あたり 64。32 RPM で 2048、過熱で 4096。【確認:S `index/SimBlocks` 944–945 行、X `create/…/KineticNetwork` 128–168 行(容量 × 自分の回転数)】
 - 燃料:かまどの燃焼時間(`getBurnTime(SMELTING)`)を 1 個ぶん読み込み、毎ティック 1 減らす。0 になると次の 1 個。入れられるのは 1 スタック。石炭 1 個 80 秒、石炭ブロック 1 個 800 秒、石炭ブロック 64 個で約 14 時間。回転数や負荷で減り方は変わらない。【確認:同 157–181 行、`NeoForgeSimItemService` 11–13 行】
 - `facing` の反対側にケーキを置くと、60 ティックごとに 1 口かじって 100 ティック足す。【確認:同 242–262 行】
