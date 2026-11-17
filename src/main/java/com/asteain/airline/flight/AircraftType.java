@@ -352,7 +352,32 @@ public final class AircraftType {
         for (final BlockPos part : parts.keySet()) {
             if (part.getX() > ahead || part.getX() < -astern || Math.abs(part.getZ()) > half || part.getY() < 0 || part.getY() >= height) return "the block at " + part.toShortString() + " is outside the outline";
         }
+        final BlockPos apart = apart();
+        if (apart != null) return "the block at " + apart.toShortString() + " does not touch the rest by a face or an edge (it would fall off as a ship of its own)";
         return null;
+    }
+
+    /**
+     * A block that is not joined to the aircraft's own block through blocks that touch by a face or an edge; null when all
+     * are. Sable keeps a ship together only so (any block that is not air joins, a corner does not): a few ticks after
+     * the ship is made, every piece that hangs on nothing but air or a corner is split off as a ship of its own and falls.
+     */
+    @Nullable
+    private BlockPos apart() {
+        final java.util.Set<BlockPos> seen = new java.util.HashSet<>(), all = new java.util.HashSet<>(parts.keySet());
+        all.add(BlockPos.ZERO);
+        final java.util.ArrayDeque<BlockPos> next = new java.util.ArrayDeque<>(List.of(BlockPos.ZERO));
+        seen.add(BlockPos.ZERO);
+        while (!next.isEmpty()) {
+            final BlockPos at = next.poll();
+            for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) {
+                final int away = Math.abs(x) + Math.abs(y) + Math.abs(z);
+                if (away == 0 || away == 3) continue;
+                final BlockPos near = at.offset(x, y, z);
+                if (all.contains(near) && seen.add(near)) next.add(near);
+            }
+        }
+        return parts.keySet().stream().filter(part -> !seen.contains(part)).min(java.util.Comparator.<BlockPos>comparingInt(BlockPos::getY).thenComparingInt(BlockPos::getX).thenComparingInt(BlockPos::getZ)).orElse(null);
     }
 
     private static BlockPos pos(JsonElement element) {

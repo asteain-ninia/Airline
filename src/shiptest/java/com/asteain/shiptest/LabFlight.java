@@ -39,6 +39,8 @@ final class LabFlight {
             case "trip" -> LabTrip.trip(s, server, level, origin, p);
             case "stand" -> LabTrip.stand(s, server, level, origin, p);
             case "deckwalk" -> LabTrip.deckwalk(s, server, level, origin, p);
+            case "gasrate" -> LabClaims.gasrate(s, level, origin, p);
+            case "apart" -> LabClaims.apart(s, level, origin);
             default -> throw new AssertionError("unknown lab scenario '" + which + "'");
         }
     }

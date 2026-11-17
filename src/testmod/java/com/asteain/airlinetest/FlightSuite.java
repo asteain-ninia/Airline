@@ -399,6 +399,23 @@ final class FlightSuite {
      * builder's work order goes by (MineColonies' placement handlers are in it).
      */
     private static void items(Script s, ServerLevel level) {
+        s.step("items: a design with a block that touches nothing, or only a corner, is not taken", () -> {
+            // Sable keeps a ship together through faces and edges only: a block with air or a corner between it and the
+            // rest falls off as a ship of its own a few ticks after the ship is made (measured: runShipLab -Plab=apart).
+            final String[] tried = {"-4, 0, -4", "-4, 2, -1"}, why = new String[2];
+            for (int i = 0; i < 2; i++) {
+                try (java.io.Reader json = new java.io.InputStreamReader(com.asteain.airline.Airline.class.getResourceAsStream("/airline_aircraft/koeda.json"), java.nio.charset.StandardCharsets.UTF_8)) {
+                    final com.google.gson.JsonObject file = com.google.gson.JsonParser.parseReader(json).getAsJsonObject();
+                    file.getAsJsonArray("blocks").add(com.google.gson.JsonParser.parseString("[" + tried[i] + ", \"minecraft:oak_planks\"]"));
+                    com.asteain.airline.flight.AircraftType.read("koeda_apart", new java.io.StringReader(file.toString()));
+                    why[i] = "taken";
+                } catch (java.io.IOException e) {
+                    why[i] = e.getMessage();
+                }
+            }
+            s.soft("items / a plank with air all around it is refused, and the refusal names its place", why[0].contains("at -4, 0, -4 ") && why[0].contains("does not touch"), why[0]);
+            s.soft("items / a plank that touches the aircraft at a corner only is refused too", why[1].contains("at -4, 2, -1 ") && why[1].contains("does not touch"), why[1]);
+        });
         s.step("items: what each design's blocks cost a builder", () -> {
             final com.ldtteam.structurize.placement.IPlacementContext context = builderContext();
             final BlockPos at = new BlockPos(0, 250, 0);
