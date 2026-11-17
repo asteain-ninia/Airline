@@ -60,7 +60,7 @@ final class Autopilot {
         this.placeWithin = craft.type.placeWithin;
     }
 
-    /** How closely the ship is placed (blocks along each axis): the design's own, or less closely beside a pier (its connectors pull). */
+    /** How closely the ship is placed (blocks along each axis): the design's own, beside a pier as well (see FlightController where it is set). */
     double placeWithin;
 
     /**
