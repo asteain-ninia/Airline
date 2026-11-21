@@ -3006,12 +3006,16 @@ final class FlightSuite {
                 && level.getGameTime() - a.aircraft.landed > 40, 9000);
         s.step("carry: (4) the pilot dies at B", () -> {
             n[1] = held(a);
-            a.pilot.kill();
+            // (Dies as from a wound: MineColonies takes it off the colony's citizens. Damage itself is turned away by the
+            // citizen's own rules for the checks' damage sources.)
+            a.pilot.setHealth(0);
+            a.pilot.die(level.damageSources().genericKill());
+            s.soft("carry / (4) the pilot died and the colony took it off its citizens", a.colony.getCitizenManager().getCivilian(a.pilotData.getId()) == null,
+                    "alive " + a.pilot.isAlive() + ", removed " + a.pilot.isRemoved());
         });
         s.until("carry: (4) the aircraft gives up flying home", () -> {}, () -> a.aircraft.phase == Phase.PARKED && a.aircraft.homeward && !Flights.ticketed(level, Flights.shipId(a.aircraft)), 1200);
         s.step("carry: (4) the clear command", () -> {
             WantLedger.Key keyB = WantLedger.Key.of(b.colony);
-            s.soft("carry / (4) the colony has no citizen any more for the pilot that died", a.colony.getCitizenManager().getCivilian(a.pilotData.getId()) == null, "pilot alive " + a.pilot.isAlive());
             s.soft("carry / (4) with its pilot dead at B the cargo is settled where it stands (nothing counts as on its way, what was not unloaded stays in the hold), and the aircraft stays on B's pad",
                     b.pad.equals(a.aircraft.at) && !a.aircraft.cargo && n[1] == 64 && held(a) == 64 && ledger.covered(keyB, Items.IRON_INGOT) == 0 && ledger.wanted(keyB, Items.IRON_INGOT) == 64,
                     "at " + a.aircraft.at + ", cargo " + a.aircraft.cargo + ", hold before " + n[1] + " now " + held(a) + ", on the way " + ledger.covered(keyB, Items.IRON_INGOT) + " | " + a.aircraft.note);

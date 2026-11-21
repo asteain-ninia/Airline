@@ -98,13 +98,13 @@ final class NetworkSuite {
             s.soft("A / the line is raised over the stone, 7 blocks, and is clear", edge.state() == State.CLEAR && edge.lift() == 7 && !edge.needs(onLine.getX(), onLine.getY(), onLine.getZ())
                     && edge.height() == a.getY() + 0.5 + RouteRules.waypointHeight() + 7, describe(edge) + ", at " + edge.height());
             level.setBlockAndUpdate(onLine, Blocks.AIR.defaultBlockState());
-            s.soft("A / taking the stone away leaves the line where it is (it comes down when it is looked at again)", edge.state() == State.CLEAR && edge.lift() == 7, describe(edge));
-            net.recheckAll();
+            s.soft("A / taking away the stone the line was raised over has the line looked at again at once; until that look is over it stays where it is",
+                    edge.state() == State.UNVERIFIED && edge.lift() == 7, describe(edge));
         });
         s.until("A: verified again", () -> {}, () -> net.edge(a, b).state() != State.UNVERIFIED, 200);
         s.step("A: clear again; the edges of the tube", () -> {
             Edge edge = net.edge(a, b);
-            s.soft("A / looked at again without the stone, the line is clear and down again", edge.state() == State.CLEAR && edge.lift() == 0, describe(edge));
+            s.soft("A / looked at again without the stone (by itself, without a recheck), the line is clear and down again", edge.state() == State.CLEAR && edge.lift() == 0, describe(edge));
             // The line runs the waypoint height above the buoys (9 since the small aircraft is 10 high; 8 before), z = 0.5. Tube: 8 to the
             // side (+ half a block), its half height up and down (7; 6.5 before) (+ half a block).
             final int over = RouteRules.waypointHeight(), half = (int) Math.ceil(RouteRules.tubeHalfHeight());
