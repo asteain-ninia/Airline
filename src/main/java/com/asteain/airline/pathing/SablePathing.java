@@ -60,16 +60,20 @@ public final class SablePathing {
     }
 
     /**
-     * Boarding is counted afresh (a single-player world opened again keeps what the last one counted). Then fail fast,
-     * like the raid filter: load every mixin target now so a broken mixin shows up in the startup log.
+     * Path finding and boarding are counted afresh (a single-player world opened again keeps what the last one counted).
+     * Then fail fast, like the raid filter: load every mixin target now so a broken mixin shows up in the startup log.
+     * The mixins are required: one that does not apply keeps its MineColonies class from loading at all, so it is not
+     * only the walking over ships that is lost but MineColonies' own path finding with it.
      */
     private static void onServerStarted(final ServerStartedEvent event) {
+        PathingHooks.serverStarted();
         BoardingManager.serverStarted();
         try {
             for (final String target : TARGETS) Class.forName(target, true, SablePathing.class.getClassLoader());
             LOGGER.info("[Airline/pathing] Sable found; MineColonies path finding will see stopped ships.");
         } catch (Throwable t) {
-            LOGGER.error("[Airline/pathing] Could not load the MineColonies path finding classes; ship path finding is NOT active. Update Airline for this MineColonies version.", t);
+            LOGGER.error("[Airline/pathing] Could not load the MineColonies path finding classes (a mixin of Airline did not apply to them). "
+                    + "MineColonies' own path finding fails with this: citizens will not find their way. Update Airline for this MineColonies version.", t);
         }
     }
 }

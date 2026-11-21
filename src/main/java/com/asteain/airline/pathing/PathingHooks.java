@@ -63,6 +63,17 @@ public final class PathingHooks {
         return broken;
     }
 
+    /**
+     * A new server (or a world opened again in single player): ship path finding works again and no failure is counted.
+     * The state is kept in static fields, which outlive a single-player world (as the boarding's are, see
+     * {@link com.asteain.airline.boarding.BoardingManager#serverStarted}).
+     */
+    static synchronized void serverStarted() {
+        broken = false;
+        failureWindowStart = 0L;
+        failuresInWindow = 0;
+    }
+
     /** @param where which entry point failed, for the log */
     static synchronized void fail(String where, Throwable t) {
         if (broken) return;

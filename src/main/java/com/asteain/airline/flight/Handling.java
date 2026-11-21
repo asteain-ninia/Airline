@@ -173,25 +173,33 @@ final class Handling {
         final BuildingAirfield here = be.at == null ? null : Cargo.airfieldAt(level, be.at);
         final IItemHandler hands = FlightController.pilot(level, be) instanceof AbstractEntityCitizen citizen ? citizen.getInventoryCitizen() : null;
         for (int tries = 0; tries < 2 && be.carryCount > 0; tries++) putDown(level, be, rt, here, hands);
-        if (be.carryCount > 0) {
-            // Neither end takes it: it no longer counts as cargo of this flight and is laid down at the pilot's feet
-            // (kept in the pilot's pockets it would fill them up, and a pilot with full pockets carries nothing).
-            final Flow of = Flow.of(be.carryFlow);
-            final Item item = Cargo.item(be.carryItem);
-            if (of != null && of != Flow.CLEAR_OUT) forget(level, be, of, item, be.carryCount);
-            if (hands != null && FlightController.pilot(level, be) instanceof Mob pilot) {
-                int left = Math.min(be.carryCount, Cargo.count(hands, item));
-                for (int slot = 0; slot < hands.getSlots() && left > 0; slot++) {
-                    if (!hands.getStackInSlot(slot).is(item)) continue;
-                    final net.minecraft.world.item.ItemStack out = hands.extractItem(slot, left, false);
-                    left -= out.getCount();
-                    net.minecraft.world.Containers.dropItemStack(level, pilot.getX(), pilot.getY(), pilot.getZ(), out);
-                }
-            }
-            LOGGER.warn("[Airline/flight] {} x {} were laid down at the pilot's feet: neither the airfield nor the hold had room when the flight ended.", be.carryCount, be.carryItem);
-            clear(be);
-        }
+        // Neither end takes it.
+        if (be.carryCount > 0) layDown(level, be);
         release(rt);
+    }
+
+    /**
+     * What the pilot holds for the aircraft no longer counts as cargo of its flight and is laid down at the pilot's feet
+     * (kept in the pilot's pockets it would fill them up, and a pilot with full pockets carries nothing): when a flight ends
+     * and neither end takes it, and when the aircraft's block is gone.
+     */
+    static void layDown(ServerLevel level, AircraftBlockEntity be) {
+        final Flow of = Flow.of(be.carryFlow);
+        final Item item = Cargo.item(be.carryItem);
+        if (of != null && of != Flow.CLEAR_OUT) forget(level, be, of, item, be.carryCount);
+        if (FlightController.pilot(level, be) instanceof AbstractEntityCitizen pilot) {
+            final IItemHandler hands = pilot.getInventoryCitizen();
+            int left = Math.min(be.carryCount, Cargo.count(hands, item));
+            for (int slot = 0; slot < hands.getSlots() && left > 0; slot++) {
+                if (!hands.getStackInSlot(slot).is(item)) continue;
+                final net.minecraft.world.item.ItemStack out = hands.extractItem(slot, left, false);
+                left -= out.getCount();
+                net.minecraft.world.Containers.dropItemStack(level, pilot.getX(), pilot.getY(), pilot.getZ(), out);
+            }
+        }
+        LOGGER.warn("[Airline/flight] {} x {} were laid down at the pilot's feet: the flight ended (or its aircraft is gone) with them in the pilot's hands.", be.carryCount, be.carryItem);
+        clear(be);
+        be.setChanged();
     }
 
     /** What the pilot's cargo handling has done since the aircraft was loaded: walks that ended with goods put down, and walks given up. */

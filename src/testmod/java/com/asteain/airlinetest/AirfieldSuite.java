@@ -144,7 +144,7 @@ final class AirfieldSuite {
             String[] keys = {Airline.AIRFIELD.get().getTranslationKey(), Airline.AIRFIELD.get().getTranslationKey() + ".desc", Airline.PILOT.get().getTranslationKey(),
                     Airline.AIRFIELD_HUT.get().getDescriptionId(), "block.minecolonies." + Airline.HUT_NAME, ExportStockModuleView.TAB_KEY,
                     "com." + Airline.MOD_ID + ".gui.airfield.timetable", "com." + Airline.MOD_ID + ".gui.timetable.departure", "com." + Airline.MOD_ID + ".gui.timetable.arrival",
-                    "message." + Airline.MOD_ID + ".buoy.placed", "message." + Airline.MOD_ID + ".buoy.too_far", "message." + Airline.MOD_ID + ".link.made"};
+                    "message." + Airline.MOD_ID + ".buoy.placed", "message." + Airline.MOD_ID + ".buoy.too_far"};
             List<String> missing = new ArrayList<>();
             for (String key : keys) if (!lang.has(key)) missing.add(key);
             s.soft("translations", missing.isEmpty(), "keys looked up in the server's language table (en_us): missing=" + missing);
@@ -174,7 +174,7 @@ final class AirfieldSuite {
             s.note("OBS trap check: MineColonies' own block entity type accepts the hut=" + MinecoloniesTileEntities.BUILDING.get().isValid(hutState) + "; creating it for the hut " + own);
             s.check(airfield[0] instanceof BuildingAirfield, "the hut joins the colony as " + airfield[0].getClass().getSimpleName());
             s.check(airfield[0].getBuildingType() == Airline.AIRFIELD.get(), "its building type is " + airfield[0].getBuildingType().getRegistryName());
-            s.check(Airline.BLUEPRINT_PATH.equals(airfield[0].getBlueprintPath()) && Airline.PACK_NAME.equals(airfield[0].getStructurePack()),
+            s.check(Airline.blueprintPath(com.asteain.airline.route.Facility.SMALL_AIRFIELD).equals(airfield[0].getBlueprintPath()) && Airline.PACK_NAME.equals(airfield[0].getStructurePack()),
                     "a hand-placed hut points at the shipped blueprint (pack=" + airfield[0].getStructurePack() + ", path=" + airfield[0].getBlueprintPath() + "), not at null1.blueprint");
             airfield[0].setBuildingLevel(1);
             airfield[0].setCorners(airfieldPos.offset(-3, 0, -3), airfieldPos.offset(3, 2, 3));
@@ -381,11 +381,11 @@ final class AirfieldSuite {
         });
 
         // ---- the shipped blueprint: read it and paste it the way the build tool's creative paste does ----
-        s.step("load the blueprint", () -> blueprint[0] = StructurePacks.getBlueprintFuture(Airline.PACK_NAME, Airline.BLUEPRINT_PATH, level.registryAccess()));
+        s.step("load the blueprint", () -> blueprint[0] = StructurePacks.getBlueprintFuture(Airline.PACK_NAME, Airline.blueprintPath(com.asteain.airline.route.Facility.SMALL_AIRFIELD), level.registryAccess()));
         s.until("blueprint is read", () -> {}, () -> blueprint[0].isDone(), 600);
         s.step("paste the blueprint", () -> {
             Blueprint bp = (Blueprint) blueprint[0].get();
-            s.check(bp != null, "the shipped blueprint " + Airline.BLUEPRINT_PATH + " is read from the pack");
+            s.check(bp != null, "the shipped blueprint " + Airline.blueprintPath(com.asteain.airline.route.Facility.SMALL_AIRFIELD) + " is read from the pack");
             BlockState anchor = bp.getBlockState(bp.getPrimaryBlockOffset());
             s.check(anchor.getBlock() == Airline.AIRFIELD_HUT.get(), "its anchor is the airfield hut: " + anchor);
             int racks = 0;
@@ -411,7 +411,7 @@ final class AirfieldSuite {
             bp.setRotationMirror(RotationMirror.NONE, level);
             AbstractBlockHut<?> hut = (AbstractBlockHut<?>) anchor.getBlock();
             ServerPlayer owner = (ServerPlayer) Fixture.owner(level);
-            boolean ready = hut.setup(owner, level, pastePos, bp, RotationMirror.NONE, true, Airline.PACK_NAME, Airline.BLUEPRINT_PATH);
+            boolean ready = hut.setup(owner, level, pastePos, bp, RotationMirror.NONE, true, Airline.PACK_NAME, Airline.blueprintPath(com.asteain.airline.route.Facility.SMALL_AIRFIELD));
             s.check(ready, "the hut accepts the placement (permission, colony, building registered)");
             Manager.addToQueue(new PlaceStructureOperation(new StructurePlacer(hut.getStructureHandler(level, pastePos, bp, RotationMirror.NONE, true)), owner));
         });
@@ -451,7 +451,7 @@ final class AirfieldSuite {
                     "module " + timetable + ", bytes " + sent.writerIndex());
             RouteNetwork.Node padNode = RouteNetwork.get(level).node(((BuildingAirfield) pasted).pad());
             s.soft("the pasted airfield's pad is on the network", padNode != null && padNode.kind() == RouteNetwork.Kind.AIRFIELD, "pad " + ((BuildingAirfield) pasted).pad() + " node " + padNode);
-            s.soft("pasted hut remembers pack and path", Airline.PACK_NAME.equals(pasted.getStructurePack()) && Airline.BLUEPRINT_PATH.equals(pasted.getBlueprintPath()),
+            s.soft("pasted hut remembers pack and path", Airline.PACK_NAME.equals(pasted.getStructurePack()) && Airline.blueprintPath(com.asteain.airline.route.Facility.SMALL_AIRFIELD).equals(pasted.getBlueprintPath()),
                     "pack=" + pasted.getStructurePack() + " path=" + pasted.getBlueprintPath());
             var corners = pasted.getCorners();
             s.note("OBS pasted airfield corners=" + corners.getA() + " .. " + corners.getB());
@@ -459,7 +459,7 @@ final class AirfieldSuite {
 
         // ---- level 2: the blueprint MineColonies looks for when the airfield is upgraded, and the pad for visitors ----
         CompletableFuture<?>[] second = new CompletableFuture<?>[1];
-        String path2 = Airline.BLUEPRINT_PATH.replace("1.blueprint", "2.blueprint");
+        String path2 = Airline.blueprintPath(com.asteain.airline.route.Facility.SMALL_AIRFIELD).replace("1.blueprint", "2.blueprint");
         s.step("load the level 2 blueprint", () -> second[0] = StructurePacks.getBlueprintFuture(Airline.PACK_NAME, path2, level.registryAccess()));
         s.until("level 2 blueprint is read", () -> {}, () -> second[0].isDone(), 600);
         s.step("level 2", () -> {
@@ -582,7 +582,7 @@ final class AirfieldSuite {
         CompletableFuture<?>[] higher = new CompletableFuture<?>[6];
         int[] racksAt = {0, 4, 8, 12, 16, 20};
         s.step("levels 3 to 5: load the blueprints", () -> {
-            for (int n = 3; n <= 5; n++) higher[n] = StructurePacks.getBlueprintFuture(Airline.PACK_NAME, Airline.BLUEPRINT_PATH.replace("1.blueprint", n + ".blueprint"), level.registryAccess());
+            for (int n = 3; n <= 5; n++) higher[n] = StructurePacks.getBlueprintFuture(Airline.PACK_NAME, Airline.blueprintPath(com.asteain.airline.route.Facility.SMALL_AIRFIELD).replace("1.blueprint", n + ".blueprint"), level.registryAccess());
         });
         s.until("levels 3 to 5: blueprints are read", () -> {}, () -> higher[3].isDone() && higher[4].isDone() && higher[5].isDone(), 600);
         s.step("levels 3 to 5: the blueprints", () -> {

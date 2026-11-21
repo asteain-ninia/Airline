@@ -20,14 +20,15 @@ public class AirfieldBlockEntity extends TileEntityColonyBuilding {
 
     /**
      * MineColonies derives a missing blueprint path from a table of its own hut names; for a hut it does not know the result
-     * is "null1.blueprint". Point such a hut at the blueprint this mod ships.
+     * is "null1.blueprint". Point such a hut at the blueprint this mod ships for its kind of place (small, medium or large
+     * airfield, anchorage: the hut block says which).
      */
     @Override
     public void loadAdditional(@NotNull CompoundTag compound, @NotNull HolderLookup.Provider provider) {
         super.loadAdditional(compound, provider);
         String path = getBlueprintPath();
         if (path == null || path.isEmpty() || path.contains("null")) {
-            setBlueprintPath(Airline.BLUEPRINT_PATH);
+            setBlueprintPath(Airline.blueprintPath(getBlockState().getBlock() instanceof BlockHutAirfield hut ? hut.facility() : com.asteain.airline.route.Facility.SMALL_AIRFIELD));
             setPackName(Airline.PACK_NAME);
         }
     }

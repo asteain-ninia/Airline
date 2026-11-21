@@ -20,7 +20,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -71,6 +70,21 @@ public final class ColonyRoutes extends SavedData {
     public void remove(ServerLevel level, int a, int b) {
         if (pairs.remove(key(level, a, b))) setDirty();
         WAS_OPEN.remove(key(level, a, b));
+    }
+
+    /**
+     * A colony was deleted: its routes go with it at once (a new colony may get the same id; it must not find them drawn).
+     * The look every ten seconds (onServerTick) would take them away too, but not before a colony with that id came.
+     */
+    public void forget(ServerLevel level, int colony) {
+        final String dimension = level.dimension().location() + "|";
+        for (final String pair : new ArrayList<>(pairs)) {
+            final String[] part = pair.split("\\|");
+            if (part.length != 3 || !pair.startsWith(dimension) || (!part[1].equals(String.valueOf(colony)) && !part[2].equals(String.valueOf(colony)))) continue;
+            pairs.remove(pair);
+            WAS_OPEN.remove(pair);
+            setDirty();
+        }
     }
 
     // ---- whether a route can be flown, by class ----------------------------------------------------------
@@ -288,10 +302,4 @@ public final class ColonyRoutes extends SavedData {
         return routes;
     }
 
-    /** For the record: the colony a pad belongs to, by name, or null. */
-    @Nullable
-    public static String colonyOf(ServerLevel level, BlockPos pad) {
-        final BuildingAirfield airfield = Cargo.airfieldAt(level, pad);
-        return airfield == null ? null : airfield.getColony().getName();
-    }
 }

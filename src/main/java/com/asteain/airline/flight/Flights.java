@@ -99,6 +99,11 @@ public final class Flights {
         return available() ? FlightController.forget(level, home) : OFF;
     }
 
+    /** The same for every home that is no airfield's pad any more (its colony or its airfield is gone). */
+    public static Answer forgetHomeless(ServerLevel level) {
+        return available() ? FlightController.forgetHomeless(level) : OFF;
+    }
+
     /** Whether an aircraft may come to stand on this pad: nobody stands there or is expected, and it is no other aircraft's home. */
     public static boolean padFree(ServerLevel level, BlockPos pad) {
         return available() && FlightController.free(level, pad, null);

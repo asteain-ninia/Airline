@@ -103,7 +103,8 @@ public final class AirlineCommand {
                         .then(Commands.literal("designs").executes(AirlineCommand::aircraftDesigns))
                         .then(Commands.literal("list").executes(AirlineCommand::aircraftList))
                         .then(Commands.literal("clear").executes(AirlineCommand::aircraftClear))
-                        .then(Commands.literal("forget").then(Commands.argument(COLONY, IntegerArgumentType.integer(1)).executes(AirlineCommand::aircraftForget))))
+                        .then(Commands.literal("forget").executes(ctx -> answer(ctx, Flights.forgetHomeless(ctx.getSource().getLevel())))
+                                .then(Commands.argument(COLONY, IntegerArgumentType.integer(1)).executes(AirlineCommand::aircraftForget))))
                 // The design tools (a world whose server config switches them on): bring out a design's aircraft to be
                 // changed by hand, take the result in as a design file, take the mark off.
                 .then(Commands.literal("design")
@@ -126,7 +127,7 @@ public final class AirlineCommand {
 
     // ---- aircraft and flights -----------------------------------------------------------------------------
 
-    /** The colony's first airfield, or null (with a message). */
+    /** The colony's first airfield (not an anchorage), or null (with a message). */
     private static BuildingAirfield airfield(CommandContext<CommandSourceStack> ctx, String argument) {
         final int id = IntegerArgumentType.getInteger(ctx, argument);
         final IColony colony = IColonyManager.getInstance().getColonyByDimension(id, ctx.getSource().getLevel().dimension());
@@ -135,7 +136,7 @@ public final class AirlineCommand {
             return null;
         }
         for (final IBuilding building : colony.getServerBuildingManager().getBuildings().values())
-            if (building instanceof BuildingAirfield airfield) return airfield;
+            if (building instanceof BuildingAirfield airfield && airfield.facility().airfield()) return airfield;
         ctx.getSource().sendFailure(Component.translatable(KEY + "no_airfield", colony.getName()));
         return null;
     }

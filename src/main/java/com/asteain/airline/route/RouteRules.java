@@ -362,7 +362,10 @@ public final class RouteRules {
         return 1.0 + parked.height + 1.0 + flying.halfHeight();
     }
 
-    /** ... for aircraft of class {@code flying}, over a pad where one of class {@code parked} may stand. */
+    /**
+     * ... for aircraft of class {@code flying}, over a pad where one of class {@code parked} may stand. (Used in flight, to
+     * tell whether an aircraft that stands on a pad is in the way of the line ahead: FlightController's shipAhead.)
+     */
     public static boolean grazes(Tube line, BlockPos pad, ShipClass parked, ShipClass flying) {
         return line.lowestNear(pad.getX() + 0.5, pad.getZ() + 0.5, padReach(parked, flying)) < pad.getY() + padClearance(parked, flying);
     }
