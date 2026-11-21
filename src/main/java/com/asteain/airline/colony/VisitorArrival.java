@@ -12,9 +12,9 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Where a tavern's visitor appears (TavernBuildingModuleMixin): in a colony joined to another colony by air (a route a
- * player drew, open now; see {@link #byAir}), at the edge of one of its airfields' pads (the side of its hut, where pilots
- * step off). Elsewhere where MineColonies puts it. Nothing here may stop a visitor from coming: on any failure, the
+ * Where and when a tavern's visitor appears (TavernBuildingModuleMixin): in a colony that aircraft come to (see
+ * {@link #byAir}), with the aircraft, at the edge of one of its airfields' pads (the side of its hut, where pilots step
+ * off). Elsewhere when and where MineColonies puts it. Nothing here may stop a visitor from coming: on any failure, the
  * original places.
  */
 public final class VisitorArrival {
@@ -34,19 +34,33 @@ public final class VisitorArrival {
 
     /** Where the visitors that come with an aircraft appear (set only while they do). */
     private static final ThreadLocal<BlockPos> ARRIVAL = new ThreadLocal<>();
+    /**
+     * When an aircraft from another colony last landed in a colony (game time; by dimension and colony id). Not saved: after
+     * a restart a colony counts as having had no landing yet, and its owed visitors come the usual way.
+     */
+    private static final java.util.Map<String, Long> LANDED = new java.util.HashMap<>();
+
+    /** A new server (or world): no landing known. */
+    public static void forget() {
+        LANDED.clear();
+    }
+
+    private static String key(com.minecolonies.api.colony.IColony colony) {
+        return colony.getDimension().location() + "|" + colony.getID();
+    }
 
     public static List<BlockPos> spawns(IBuilding tavern, List<BlockPos> original) {
         final BlockPos with = ARRIVAL.get();
         if (with != null) return List.of(with);
         try {
             if (tavern == null || !(tavern.getColony().getWorld() instanceof ServerLevel level)) return original;
-            if (!connected(level, tavern.getColony())) return original;
+            if (!byAir(level, tavern.getColony())) return original;
             final RouteNetwork net = RouteNetwork.get(level);
             final List<BlockPos> arrivals = new ArrayList<>();
             for (final IBuilding building : tavern.getColony().getServerBuildingManager().getBuildings().values()) {
                 if (!(building instanceof BuildingAirfield airfield) || !airfield.facility().airfield() || airfield.getBuildingLevel() < 1) continue;
                 final BlockPos pad = airfield.pad();
-                final RouteNetwork.Node node = pad == null ? null : net.node(pad);
+                final RouteNetwork.Node node = net.node(pad);
                 if (node == null) continue;
                 final double heading = Math.toRadians(node.heading());
                 final int out = airfield.facility().padHalfSize() - 1;
@@ -63,18 +77,42 @@ public final class VisitorArrival {
     }
 
     /**
-     * Whether the tavern's colony is joined to others by air (then the tavern stops spawning visitors by itself): a route
-     * a player drew between it and another colony (see {@link ColonyRoutes}) that some class can fly now, one way or the
-     * other. Flights go along drawn routes only, so only then can an aircraft from another colony land here and bring its
-     * visitors. (A clear line of the network alone is not enough: a buoy beside the pad, or the line the network makes by
-     * itself to a colony nearby, makes one, and no aircraft would ever come.) False on any failure (they come the usual way).
+     * Whether the tavern's visitors come by air (then the tavern stops spawning them by itself; they are owed and come with
+     * the next aircraft that lands here). Both are needed:
+     * <ul>
+     * <li>Aircraft come: one is on its way to land here now (by the timetable), or one from another colony landed here
+     * less than three berths ago (an aircraft that flies to and fro lands in each of its colonies once every two berths
+     * and the flights between). A colony no aircraft comes to (none is built, none can fly, nothing is wanted) has its
+     * visitors the usual way, and what it owed comes at once.</li>
+     * <li>The colony is joined to another by a route a player drew (see {@link ColonyRoutes}) that some class can fly now,
+     * one way or the other. (A clear line of the network alone is not enough: a buoy beside the pad, or the line the
+     * network makes by itself to a colony nearby, makes one, and no aircraft would ever come along it.)</li>
+     * </ul>
+     * False on any failure (they come the usual way).
      */
     public static boolean byAir(@org.jetbrains.annotations.Nullable IBuilding tavern) {
         try {
             if (tavern == null || !(tavern.getColony().getWorld() instanceof ServerLevel level)) return false;
-            return connected(level, tavern.getColony());
+            return byAir(level, tavern.getColony());
         } catch (RuntimeException e) {
-            LoggerFactory.getLogger("Airline").warn("[Airline/visitors] could not look whether a colony is joined to others by air", e);
+            LoggerFactory.getLogger("Airline").warn("[Airline/visitors] could not look whether a colony's visitors come by air", e);
+        }
+        return false;
+    }
+
+    private static boolean byAir(ServerLevel level, com.minecolonies.api.colony.IColony colony) {
+        final Long landed = LANDED.get(key(colony));
+        final boolean coming = (landed != null && level.getGameTime() - landed < 3L * com.asteain.airline.flight.Cargo.berthTicks()) || onItsWay(level, colony);
+        return coming && connected(level, colony);
+    }
+
+    /** Whether an aircraft flies toward one of the colony's pads now (by the timetable: a flight in the air is loaded and keeps its line up to date). */
+    private static boolean onItsWay(ServerLevel level, com.minecolonies.api.colony.IColony colony) {
+        final String dimension = level.dimension().location().toString();
+        for (final com.asteain.airline.flight.Timetable.Entry entry : com.asteain.airline.flight.Timetable.get(level.getServer()).entries()) {
+            if (!entry.flying() || entry.to() == null || !entry.dimension().equals(dimension)) continue;
+            final BuildingAirfield there = com.asteain.airline.flight.Cargo.airfieldAt(level, entry.to());
+            if (there != null && there.getColony().getID() == colony.getID()) return true;
         }
         return false;
     }
@@ -89,6 +127,7 @@ public final class VisitorArrival {
      * and walk to their tavern. How many came.
      */
     public static int arrive(com.minecolonies.api.colony.IColony colony, BlockPos where) {
+        LANDED.put(key(colony), colony.getWorld().getGameTime());
         int came = 0;
         for (final IBuilding building : colony.getServerBuildingManager().getBuildings().values()) {
             for (final com.minecolonies.core.colony.buildings.modules.TavernBuildingModule module : building.getModulesByType(com.minecolonies.core.colony.buildings.modules.TavernBuildingModule.class)) {

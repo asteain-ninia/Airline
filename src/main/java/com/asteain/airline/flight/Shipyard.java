@@ -220,6 +220,11 @@ final class Shipyard {
     }
 
     private static final String BELT = "create:belt", SHAFT = "create:shaft";
+    /**
+     * What a belt is put in with: the mechanical belt is an item of its own (the belt's block has none). Missing, it is
+     * counted under this item's name, so that the colony is asked for it ({@link AircraftType#keyItem}).
+     */
+    private static final String CONNECTOR = "create:belt_connector";
 
     private static String id(BlockState state) {
         return state.getBlock().builtInRegistryHolder().key().location().toString();
@@ -243,16 +248,17 @@ final class Shipyard {
         for (final BlockPos segment : belt) if (isBelt(level.getBlockState(c.inShip(segment)))) standing++;
         if (standing == belt.size()) return 0;
         if (standing > 0) {
-            // It is falling apart this moment: looked at again when it is gone.
+            // It is falling apart this moment: looked at again when it is gone. (Counted under the belt's block, which
+            // stands for no item: nothing is asked for while it falls.)
             lacks.merge(BELT, 1, Integer::sum);
             return 0;
         }
         int shafts = 2;
         for (final BlockPos end : List.of(belt.get(0), belt.get(belt.size() - 1))) if (SHAFT.equals(id(level.getBlockState(c.inShip(end))))) shafts--;
-        final net.minecraft.world.item.ItemStack connector = createItem("belt_connector"), shaft = createItem("shaft");
+        final net.minecraft.world.item.ItemStack connector = createItem(CONNECTOR.substring(CONNECTOR.indexOf(':') + 1)), shaft = createItem("shaft");
         final boolean noConnector = count(racks, connector) < 1;
         final int shaftsShort = Math.max(0, shafts - count(racks, shaft));
-        if (noConnector) lacks.merge(BELT, 1, Integer::sum);
+        if (noConnector) lacks.merge(CONNECTOR, 1, Integer::sum);
         if (shaftsShort > 0) lacks.merge(SHAFT, shaftsShort, Integer::sum);
         if (noConnector || shaftsShort > 0) return 0;
         take(racks, connector);

@@ -297,6 +297,8 @@ public final class Airline {
         // The routes between colonies that players draw: a route that became open or closed is told to both colonies.
         NeoForge.EVENT_BUS.addListener(com.asteain.airline.route.ColonyRoutes::onServerTick);
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStartedEvent event) -> com.asteain.airline.route.ColonyRoutes.forget());
+        // When aircraft last landed in each colony (the taverns' visitors come with them for a while after).
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStartedEvent event) -> com.asteain.airline.colony.VisitorArrival.forget());
     }
 
     /** What the client sends to the server (the aircraft tab's requests), and what the server sends (the lines of the network, for the map). */

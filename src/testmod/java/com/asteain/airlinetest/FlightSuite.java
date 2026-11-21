@@ -587,14 +587,21 @@ final class FlightSuite {
             // (The shafts a broken belt leaves on its ends are taken away too: both are to come from the racks.)
             for (final BlockPos segment : belt) level.removeBlock(Flights.partOf(a.aircraft, segment), false);
             int[] fixed = Flights.maintain(level, a.aircraft);
-            s.soft("belts / an aircraft at home whose belt is gone lacks one belt and two shafts while the racks have none, and no segment is put in",
-                    fixed[0] == 0 && standing.getAsInt() == 0 && Integer.valueOf(1).equals(a.aircraft.lacks.get("create:belt")) && Integer.valueOf(2).equals(a.aircraft.lacks.get("create:shaft")),
+            s.soft("belts / an aircraft at home whose belt is gone lacks one mechanical belt and two shafts while the racks have none, and no segment is put in",
+                    fixed[0] == 0 && standing.getAsInt() == 0 && Integer.valueOf(1).equals(a.aircraft.lacks.get("create:belt_connector")) && Integer.valueOf(2).equals(a.aircraft.lacks.get("create:shaft")),
                     "put right " + fixed[0] + ", segments standing " + standing.getAsInt() + ", lacks " + a.aircraft.lacks);
+            // What it lacks is asked of the colony: the mechanical belt as well as the shafts.
+            a.airfield.askForParts();
+            final java.util.Map<net.minecraft.world.item.Item, Integer> asked = new java.util.HashMap<>();
+            for (final var open : a.airfield.getOpenRequestsOfType(-1, com.google.common.reflect.TypeToken.of(com.minecolonies.api.colony.requestsystem.requestable.Stack.class)))
+                asked.merge(open.getRequest().getStack().getItem(), open.getRequest().getCount(), Integer::sum);
+            s.soft("belts / the airfield asks its colony for the mechanical belt and the two shafts the aircraft lacks", Integer.valueOf(1).equals(asked.get(connector)) && Integer.valueOf(2).equals(asked.get(shaft)),
+                    "asked for " + asked);
             Fixture.stock(rack[0], connector, 1);
             Fixture.stock(rack[0], shaft, 1);
             fixed = Flights.maintain(level, a.aircraft);
             s.soft("belts / with the belt and only one shaft in the racks nothing is put in and nothing is taken off the racks: it lacks one shaft",
-                    fixed[0] == 0 && standing.getAsInt() == 0 && !a.aircraft.lacks.containsKey("create:belt") && Integer.valueOf(1).equals(a.aircraft.lacks.get("create:shaft"))
+                    fixed[0] == 0 && standing.getAsInt() == 0 && !a.aircraft.lacks.containsKey("create:belt_connector") && Integer.valueOf(1).equals(a.aircraft.lacks.get("create:shaft"))
                             && Fixture.count(a.airfield, connector) == 1 && Fixture.count(a.airfield, shaft) == 1,
                     "put right " + fixed[0] + ", segments standing " + standing.getAsInt() + ", lacks " + a.aircraft.lacks + "; racks: belts " + Fixture.count(a.airfield, connector) + ", shafts " + Fixture.count(a.airfield, shaft));
             // A shaft that stands on an end of the belt (as a broken belt leaves it) is the other one.
@@ -1724,7 +1731,24 @@ final class FlightSuite {
                     "at " + a.aircraft.at + ", " + at(r) + ", pilot " + Boarding.state(a.pilot) + " | " + a.aircraft.note);
             s.soft("fuel / the colony has reached the rescue", com.asteain.airline.colony.Milestones.of(level, a.colony.getID()).containsAll(List.of("rescue")), "reached " + com.asteain.airline.colony.Milestones.of(level, a.colony.getID()));
             s.note("OBS fuel: " + a.log.size() + " changes of phase on the flight home: " + String.join(" / ", a.log.stream().map(l -> l.replaceAll(".*?([A-Z_]+ -> [A-Z_]+).*", "$1")).toList()));
+            a.log.clear();
+            a.clock = 0;
+            Flights.refuel(level, a.aircraft, new ItemStack(Items.COAL, 32), null);
+            Flights.Answer sent = Flights.send(level, a.pad, padB, false, a.pilot);
+            s.soft("fuel / a flight to pad B again", sent.ok(), sent.text().getString());
         });
+        // Out of fuel right over the pad it goes to: rescued there, it goes down onto that pad (it does not fly back).
+        s.until("fuel: placed over pad B", () -> {}, () -> a.aircraft.phase == Phase.ALIGN, 6000);
+        s.step("fuel: the tank is emptied over pad B", () -> {
+            Flights.emptyTank(a.aircraft);
+            a.log.clear();
+        });
+        s.until("fuel: distress over pad B", () -> {}, () -> a.aircraft.phase == Phase.DISTRESS, 800);
+        s.step("fuel: fuel for the way down", () -> Flights.refuel(level, a.aircraft, new ItemStack(Items.COAL, 4), null));
+        s.until("fuel: down on pad B", () -> {}, () -> a.aircraft.phase == Phase.PARKED && a.clock > 100, 6000);
+        s.step("fuel: rescued over the pad", () -> s.soft("fuel / out of fuel while it was placed over its pad and rescued there, the aircraft goes down onto that pad and does not turn back",
+                padB.equals(a.aircraft.at) && !a.aircraft.cancelled && a.log.stream().noneMatch(l -> l.contains("-> CRUISE")),
+                "at " + a.aircraft.at + ", cancelled " + a.aircraft.cancelled + " | " + String.join(" / ", a.log.stream().map(l -> l.replaceAll(".*?([A-Z_]+ -> [A-Z_]+).*", "$1")).toList())));
     }
 
     // ---- a flight that only fetches -------------------------------------------------------------------------------
@@ -2764,26 +2788,43 @@ final class FlightSuite {
             s.note("OBS tour: lines " + lines + "; ledger net B iron " + ledger.net(WantLedger.Key.of(b.colony), Items.IRON_INGOT) + ", C gold " + ledger.net(WantLedger.Key.of(c.colony), Items.GOLD_INGOT)
                     + ", D copper " + ledger.net(WantLedger.Key.of(d.colony), Items.COPPER_INGOT) + "; racks iron " + iron(a.airfield.getItemHandlerCap()) + "; aircraft " + a.aircraft.phase + " | " + a.aircraft.note);
         });
-        // Visitors come with the aircraft: B gets a tavern; its time for a visitor comes before the aircraft is there.
+        // Visitors come with the aircraft: B gets a tavern. While no aircraft comes to B its visitors come the usual way; a
+        // visitor whose time comes while the aircraft is on its way to B is owed, and comes with it.
         final AbstractBuilding[] tavernB = new AbstractBuilding[1];
-        final int[] visitorsBefore = new int[1];
-        s.step("tour: a tavern in B; its time for a visitor comes", () -> {
+        // the tavern's visitors before the aircraft is on its way; owed and visitors while it flies to B; the same when it has landed there
+        final int[] visitors = {-1, -1, -1, -1, -1};
+        final java.util.function.Supplier<com.minecolonies.core.colony.buildings.modules.TavernBuildingModule> tavernModule =
+                () -> tavernB[0].getFirstModuleOccurance(com.minecolonies.core.colony.buildings.modules.TavernBuildingModule.class);
+        s.step("tour: a tavern in B; its time for a visitor comes before any aircraft comes to B", () -> {
             tavernB[0] = Fixture.placeHut(level, b.colony, ModBlocks.blockHutTavern, b.hut.offset(10, 0, 10));
             tavernB[0].setBuildingLevel(2);
-            final com.minecolonies.core.colony.buildings.modules.TavernBuildingModule module = tavernB[0].getFirstModuleOccurance(com.minecolonies.core.colony.buildings.modules.TavernBuildingModule.class);
+            final com.minecolonies.core.colony.buildings.modules.TavernBuildingModule module = tavernModule.get();
             module.setNoVisitorTime(0);
             module.onColonyTick(b.colony);
-            visitorsBefore[0] = b.colony.getVisitorManager().getCivilianDataMap().size();
+            visitors[0] = module.getExternalCitizens().size();
             final int owed = ((com.asteain.airline.colony.VisitorArrival.Tavern) module).airline$owed();
-            s.soft("tour / in a colony joined to others by air the tavern's visitor does not appear when its time comes: it is owed, to come with the next aircraft",
-                    owed == 1 && module.getExternalCitizens().isEmpty(), "owed " + owed + ", visitors " + module.getExternalCitizens().size() + "; B joined by air " + com.asteain.airline.colony.VisitorArrival.byAir(tavernB[0]));
+            s.soft("tour / in a colony with an open route that no aircraft comes to (yet) the tavern's visitor comes the usual way when its time comes",
+                    owed == 0 && visitors[0] == 1, "owed " + owed + ", visitors " + visitors[0] + "; B's visitors by air " + com.asteain.airline.colony.VisitorArrival.byAir(tavernB[0]));
+            s.monitor(() -> {
+                final com.minecolonies.core.colony.buildings.modules.TavernBuildingModule tavern = tavernModule.get();
+                if (visitors[1] < 0 && a.aircraft.phase == Phase.CRUISE && b.pad.equals(a.aircraft.destination) && level.getGameTime() % 20 == 10) {
+                    tavern.setNoVisitorTime(0);
+                    tavern.onColonyTick(b.colony);
+                    visitors[1] = ((com.asteain.airline.colony.VisitorArrival.Tavern) tavern).airline$owed();
+                    visitors[2] = tavern.getExternalCitizens().size();
+                }
+                if (visitors[3] < 0 && a.aircraft.phase == Phase.UNLOAD && b.pad.equals(a.aircraft.at)) {
+                    visitors[3] = ((com.asteain.airline.colony.VisitorArrival.Tavern) tavern).airline$owed();
+                    visitors[4] = tavern.getExternalCitizens().size();
+                }
+            });
         });
         s.until("tour: out, three colonies, home again", () -> {}, () -> calledAt.size() >= 3 && a.aircraft.phase == Phase.PARKED && a.pad.equals(a.aircraft.at) && !a.aircraft.cargo, 40000);
         s.step("tour: the visitor came with the aircraft to B", () -> {
-            final com.minecolonies.core.colony.buildings.modules.TavernBuildingModule module = tavernB[0].getFirstModuleOccurance(com.minecolonies.core.colony.buildings.modules.TavernBuildingModule.class);
-            final int owed = ((com.asteain.airline.colony.VisitorArrival.Tavern) module).airline$owed();
-            s.soft("tour / when the aircraft landed at B the owed visitor appeared and belongs to B's tavern; nothing is owed any more",
-                    owed == 0 && module.getExternalCitizens().size() == 1, "owed " + owed + ", visitors of the tavern " + module.getExternalCitizens().size());
+            s.soft("tour / while the aircraft was on its way to B the tavern's visitor did not appear when its time came: it was owed",
+                    visitors[1] >= 1 && visitors[2] == visitors[0], "owed " + visitors[1] + ", visitors " + visitors[2] + " (before " + visitors[0] + ")");
+            s.soft("tour / when the aircraft landed at B the owed visitor appeared and belongs to B's tavern; nothing was owed any more",
+                    visitors[3] == 0 && visitors[4] == visitors[2] + visitors[1], "owed " + visitors[3] + ", visitors of the tavern " + visitors[4]);
         });
         s.step("tour: result", () -> {
             final RouteNetwork net = RouteNetwork.get(level);
@@ -2822,6 +2863,29 @@ final class FlightSuite {
             s.note("OBS tour: lines " + net.route(a.pad, b.pad, ShipClass.SMALL).size() + "/" + net.route(b.pad, c.pad, ShipClass.SMALL).size() + "/" + net.route(c.pad, d.pad, ShipClass.SMALL).size()
                     + "/" + net.route(d.pad, a.pad, ShipClass.SMALL).size() + "; " + a.clock + " ticks");
             s.clearMonitors();
+            // Once more the same goods for the same three: the round is called off while it is loading for one of its later colonies.
+            final TileEntityRack rack = (TileEntityRack) level.getBlockEntity(a.hut.offset(-2, 0, 0));
+            for (int i = 0; i < 3; i++) {
+                Fixture.stock(rack, goods[i], 64);
+                ledger.set(WantLedger.Key.of(ports[i].colony), goods[i], 64);
+            }
+            a.aircraft.quietUntil = 0;
+        });
+        s.until("tour: a second round is loading, for a later colony of it", () -> {}, () -> a.aircraft.phase == Phase.LOAD && a.aircraft.stops.size() == 3 && a.aircraft.stopAt >= 1, 3000);
+        s.step("tour: the round is called off while it loads", () -> {
+            final List<String> said = command(level, "airline flight cancel");
+            s.soft("tour / a round that is loading is called off", a.aircraft.phase == Phase.UNLOAD && a.aircraft.cancelled, said + " | " + a.aircraft.phase);
+        });
+        s.until("tour: the goods are back on the racks", () -> {}, () -> a.aircraft.phase == Phase.PARKED, 3000);
+        s.step("tour: called off while loading, result", () -> {
+            final int[] covered = new int[3], racks = new int[3];
+            for (int i = 0; i < 3; i++) {
+                covered[i] = ledger.covered(WantLedger.Key.of(ports[i].colony), goods[i]);
+                racks[i] = com.asteain.airline.flight.Cargo.count(a.airfield.getItemHandlerCap(), goods[i]);
+            }
+            s.soft("tour / a round called off while it was loading for a later colony counts nothing as on its way to any of its colonies, and all the goods are back on the racks",
+                    covered[0] + covered[1] + covered[2] == 0 && racks[0] == 64 && racks[1] == 64 && racks[2] == 64 && Flights.holdContents(a.aircraft).isEmpty(),
+                    "on the way " + java.util.Arrays.toString(covered) + ", racks " + java.util.Arrays.toString(racks) + ", hold " + Flights.holdContents(a.aircraft));
         });
     }
 
@@ -2930,6 +2994,34 @@ final class FlightSuite {
                     + "; record " + java.util.Arrays.toString(record));
             s.soft("carry / (3) the pilot is alive and off the aircraft at home; no ticket is left", a.pilot.isAlive() && Boarding.state(a.pilot) == Boarding.State.NONE && a.pilot.getY() < Y + 1.5
                     && Math.abs(a.pilot.getX() - a.hut.getX()) < 30 && !Flights.ticketed(level, Flights.shipId(a.aircraft)), "pilot at " + a.pilot.position());
+            s.note("OBS carry: " + a.clock + " ticks so far");
+            // After a flight that was called off no flight is prepared for ten minutes; the check does not wait that long.
+            a.aircraft.quietUntil = 0;
+            a.log.clear();
+        });
+
+        // ---- (4) the next flight to B (B still wants 64, and its store is still full); the pilot dies there: nobody can fly
+        //          the aircraft home, and the clear command takes it away with what is in its hold and its fuel store
+        s.until("carry: (4) the next flight has landed at B", () -> {}, () -> a.aircraft.phase == Phase.UNLOAD && b.pad.equals(a.aircraft.at) && a.aircraft.carryCount == 0
+                && level.getGameTime() - a.aircraft.landed > 40, 9000);
+        s.step("carry: (4) the pilot dies at B", () -> {
+            n[1] = held(a);
+            a.pilot.kill();
+        });
+        s.until("carry: (4) the aircraft gives up flying home", () -> {}, () -> a.aircraft.phase == Phase.PARKED && a.aircraft.homeward && !Flights.ticketed(level, Flights.shipId(a.aircraft)), 1200);
+        s.step("carry: (4) the clear command", () -> {
+            WantLedger.Key keyB = WantLedger.Key.of(b.colony);
+            s.soft("carry / (4) the colony has no citizen any more for the pilot that died", a.colony.getCitizenManager().getCivilian(a.pilotData.getId()) == null, "pilot alive " + a.pilot.isAlive());
+            s.soft("carry / (4) with its pilot dead at B the cargo is settled where it stands (nothing counts as on its way, what was not unloaded stays in the hold), and the aircraft stays on B's pad",
+                    b.pad.equals(a.aircraft.at) && !a.aircraft.cargo && n[1] == 64 && held(a) == 64 && ledger.covered(keyB, Items.IRON_INGOT) == 0 && ledger.wanted(keyB, Items.IRON_INGOT) == 64,
+                    "at " + a.aircraft.at + ", cargo " + a.aircraft.cargo + ", hold before " + n[1] + " now " + held(a) + ", on the way " + ledger.covered(keyB, Items.IRON_INGOT) + " | " + a.aircraft.note);
+            final int fuel = a.aircraft.store.countItem(Items.CHARCOAL) + a.aircraft.store.countItem(Items.COAL);
+            final int coalBefore = lying(level, Items.CHARCOAL) + lying(level, Items.COAL);
+            List<String> said = command(level, "airline aircraft clear");
+            int racks = iron(a.airfield.getItemHandlerCap()), stash = iron(b.stash.getItemHandlerCap()), all = racks + held(a) + stash + lying(level, Items.IRON_INGOT) + hands(a);
+            s.soft("carry / (4) the clear command takes the aircraft that cannot fly home away: the iron in its hold and the fuel in its store lie where it stood; no iron was made or lost",
+                    Flights.aircraft(level).stream().noneMatch(x -> x == a.aircraft) && lying(level, Items.IRON_INGOT) == 64 && lying(level, Items.CHARCOAL) + lying(level, Items.COAL) - coalBefore == fuel && all == n[0],
+                    said + " | iron lying " + lying(level, Items.IRON_INGOT) + ", fuel in the store " + fuel + ", now " + all + ", at the start " + n[0]);
             s.note("OBS carry: " + a.clock + " ticks in all");
             s.clearMonitors();
         });

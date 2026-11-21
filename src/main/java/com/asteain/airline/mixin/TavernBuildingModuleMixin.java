@@ -20,15 +20,15 @@ import java.util.List;
 /**
  * A tavern's visitors and the air network.
  *
- * <p>Where one appears: in a colony joined to others by air (a route a player drew that is open now; see
- * {@link VisitorArrival#byAir}), at an airfield,
- * as if it had flown in, and it walks to the tavern from there.</p>
+ * <p>Where one appears: in a colony whose visitors come by air (aircraft come to it, and a route a player drew is open;
+ * see {@link VisitorArrival#byAir}), at an airfield, as if it had flown in, and it walks to the tavern from there.</p>
  *
  * <p>When it comes: in such a colony the tavern does not let one appear by itself when its time comes; the
  * visitor is owed instead (as many as the tavern has room for), and the owed ones arrive with the next aircraft that lands in
  * the colony from another one, where its pilot gets off. The tavern's own rules (its room, the time between two) are kept,
  * so that a colony with air routes gets visitors neither more nor less often than one without; only the moment they
- * arrive is moved to the landings.</p>
+ * arrive is moved to the landings. When aircraft stop coming, the tavern lets them appear by itself again, and what it
+ * owed comes at once.</p>
  */
 @Mixin(value = TavernBuildingModule.class, remap = false)
 public abstract class TavernBuildingModuleMixin implements VisitorArrival.Tavern {
@@ -40,7 +40,7 @@ public abstract class TavernBuildingModuleMixin implements VisitorArrival.Tavern
     private void spawnVisitorInternal() {
     }
 
-    /** Visitors whose time came while the colony is joined to others by air: they come with the next aircraft. */
+    /** Visitors whose time came while they come by air: they come with the next aircraft. */
     @Unique
     private int airline$owed;
 
@@ -63,7 +63,7 @@ public abstract class TavernBuildingModuleMixin implements VisitorArrival.Tavern
 
     @Inject(method = "onColonyTick", at = @At("TAIL"))
     private void airline$noLongerByAir(final com.minecolonies.api.colony.IColony colony, final CallbackInfo ci) {
-        // Owed while the colony was joined to others by air, and it is not any more: they come the usual way.
+        // Owed while visitors came by air, and they do not any more: they come the usual way.
         if (airline$owed > 0 && !VisitorArrival.byAir(((TavernBuildingModule) (Object) this).getBuilding())) airline$deliver();
     }
 
@@ -77,9 +77,10 @@ public abstract class TavernBuildingModuleMixin implements VisitorArrival.Tavern
         airline$owed = tag.getInt("airlineOwed");
     }
 
+    /** How many more visitors the tavern takes: as MineColonies counts it in onColonyTick (three for every level of the building). */
     @Unique
     private int airline$room() {
-        return Math.max(0, ((TavernBuildingModule) (Object) this).getBuilding().getBuildingLevel() - externalCitizens.size());
+        return Math.max(0, 3 * ((TavernBuildingModule) (Object) this).getBuilding().getBuildingLevel() - externalCitizens.size());
     }
 
     @Override
@@ -96,7 +97,8 @@ public abstract class TavernBuildingModuleMixin implements VisitorArrival.Tavern
     public int airline$deliver() {
         final int n = Math.min(airline$owed, airline$room());
         for (int i = 0; i < n; i++) spawnVisitorInternal();
-        airline$owed = 0;
+        // Those the tavern has no room for now stay owed (MineColonies, too, lets a visitor whose time came wait for room).
+        airline$owed -= n;
         return n;
     }
 }

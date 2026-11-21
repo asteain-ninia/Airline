@@ -103,10 +103,15 @@ public final class AircraftType {
         return wanted == null || wanted.isEmpty() || wanted.equals(com.ldtteam.domumornamentum.client.model.data.MaterialTextureData.readFromItemStack(have));
     }
 
-    /** The item a lacking part's key stands for (see {@link #partKey}); empty for a block that has none. */
+    /**
+     * The item a lacking part's key stands for (see {@link #partKey}); empty for a block that has none. A key that names no
+     * block names the item itself (what puts in a block that has no item of its own: the mechanical belt for a belt).
+     */
     public static net.minecraft.world.item.ItemStack keyItem(String key) {
         final int bar = key.indexOf('|');
-        final net.minecraft.world.level.block.Block block = net.minecraft.core.registries.BuiltInRegistries.BLOCK.get(net.minecraft.resources.ResourceLocation.parse(bar < 0 ? key : key.substring(0, bar)));
+        final net.minecraft.resources.ResourceLocation name = net.minecraft.resources.ResourceLocation.parse(bar < 0 ? key : key.substring(0, bar));
+        if (bar < 0 && !net.minecraft.core.registries.BuiltInRegistries.BLOCK.containsKey(name)) return new net.minecraft.world.item.ItemStack(net.minecraft.core.registries.BuiltInRegistries.ITEM.get(name));
+        final net.minecraft.world.level.block.Block block = net.minecraft.core.registries.BuiltInRegistries.BLOCK.get(name);
         final net.minecraft.world.item.ItemStack stack = new net.minecraft.world.item.ItemStack(block.asItem());
         if (bar < 0 || stack.isEmpty()) return stack;
         final net.minecraft.nbt.CompoundTag texture = new net.minecraft.nbt.CompoundTag();

@@ -5,7 +5,6 @@ import com.asteain.airline.flight.FlightController.Runtime;
 import com.asteain.airline.ledger.WantLedger;
 import com.asteain.airline.route.RouteNetwork;
 import com.asteain.airline.boarding.Boarding;
-import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.entity.ai.statemachine.AIEventTarget;
 import com.minecolonies.api.entity.ai.statemachine.states.AIBlockingEventType;
@@ -211,9 +210,11 @@ final class Handling {
             rt.waitLooks = 0;
             return false;
         }
-        // There is something to carry: the pilot is needed.
+        // There is something to carry: the pilot is needed. One that another aircraft has on its way (seated there, or at
+        // work there) is not this one's to call off its seat: it is waited for.
         Mob mob = FlightController.pilot(level, be);
-        if (mob == null && be.at.equals(be.home) && here != null) mob = adopt(be, here);
+        if (mob != null && FlightController.onItsWay(level, mob, be)) mob = null;
+        if (mob == null && be.at.equals(be.home) && here != null) mob = adopt(level, be, here);
         if (!(mob instanceof AbstractEntityCitizen citizen)) return waiting(be, rt, "flight.note.nobody_carries");
         final Boarding.State state = Boarding.state(citizen);
         if (state != Boarding.State.NONE) {
@@ -359,16 +360,14 @@ final class Handling {
         return true;
     }
 
-    /** At home a pilot that is gone for good is replaced by whoever works at the airfield now. */
+    /** At home a pilot that is gone for good is replaced by one of the airfield's pilots that no other aircraft has on its way. */
     @Nullable
-    private static Mob adopt(AircraftBlockEntity be, BuildingAirfield here) {
-        for (final ICitizenData citizen : here.getAllAssignedCitizen()) {
-            if (citizen.getEntity().isEmpty() || !citizen.getEntity().get().isAlive()) continue;
-            FlightController.setPilot(be, citizen.getEntity().get());
-            be.setChanged();
-            return citizen.getEntity().get();
-        }
-        return null;
+    private static Mob adopt(ServerLevel level, AircraftBlockEntity be, BuildingAirfield here) {
+        final Mob pilot = Cargo.freePilot(level, here, be);
+        if (pilot == null) return null;
+        FlightController.setPilot(be, pilot);
+        be.setChanged();
+        return pilot;
     }
 
     // ---- walking ------------------------------------------------------------------------------------------

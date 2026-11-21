@@ -202,8 +202,15 @@ final class Autopilot {
      */
     boolean atHeight(double goal) {
         final double off = c.pos().y - goal, rate = Math.abs(c.vel().y);
-        return t.climbRate > 0 ? off > -0.5 && off < 1.75 && rate < 0.6 : Math.abs(off) < 0.5 && rate < 0.2;
+        return t.climbRate > 0 ? off > -SHORT_OF && off < 1.75 && rate < 0.6 : Math.abs(off) < SHORT_OF && rate < 0.2;
     }
+
+    /**
+     * How far below a line's height an aircraft may be and count as at that height ({@link #atHeight}). Further below
+     * it, an aircraft that comes no higher cannot climb to the line (FlightController's stalled): the two use this one figure,
+     * so that there is no height at which a climb neither ends nor is found to be stuck.
+     */
+    static final double SHORT_OF = 0.5;
 
     double remaining() {
         final Vec3 p = c.pos();

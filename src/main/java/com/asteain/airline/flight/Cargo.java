@@ -354,7 +354,7 @@ public final class Cargo {
         // at an anchorage far from here, and would have to come all the way to fly the airfield's aircraft).
         Mob unbound = null, idle = null;
         for (final ICitizenData citizen : airfield.getAllAssignedCitizen()) {
-            if (citizen.getEntity().isEmpty()) continue;
+            if (citizen.getEntity().isEmpty() || !citizen.getEntity().get().isAlive()) continue;
             final Mob mob = citizen.getEntity().get();
             boolean busy = false, bound = false;
             for (final AircraftBlockEntity other : FlightController.loaded(level)) {

@@ -64,6 +64,16 @@ ordering="AFTER"
 side="BOTH"
 
 
+# ColonyPatch Server before 2.0.0 had the parts for citizens on ships that this mod has now (its same mixins on the same
+# calls): the two are not started together.
+[[dependencies.${mod_id}]]
+modId="colonypatch_server"
+type="incompatible"
+reason="ColonyPatch Server before 2.0.0 has the same parts for citizens on ships as this mod. Update ColonyPatch Server to 2.0.0 or later."
+versionRange="(,2.0.0)"
+ordering="NONE"
+side="BOTH"
+
 # JourneyMap: when a player has it, the lines of the air network are drawn on its maps (client only).
 [[dependencies.${mod_id}]]
 modId="journeymap"

@@ -1105,6 +1105,9 @@ public final class RouteNetwork extends SavedData {
             final View chunk;
             if (loaded != null) {
                 chunk = loaded::getBlockState;
+                // What was read from the save of this chunk (or asked for ahead) is older than the chunk now: let go.
+                saved.remove(key);
+                reading.remove(key);
             } else {
                 // Not loaded: read from the save, without loading it into the world.
                 final Saved saved = fromSave(level, key);
@@ -1271,7 +1274,10 @@ public final class RouteNetwork extends SavedData {
     private static final Saved WAITING = new Saved(true, 0, 0, 0);
     /** How many chunks ahead are asked for at once while one is being read. */
     private static final int READ_AHEAD = 64;
-    /** How long a chunk read from the save is used (it may be loaded, changed and saved again meanwhile). */
+    /**
+     * How long a chunk read from the save is used (it may be loaded, changed and saved again meanwhile), counted from when
+     * it was asked for. A read asked for ahead that nobody took up in that time is let go unread.
+     */
     private static final int SAVED_TICKS = 1200;
     private static final com.mojang.serialization.Codec<net.minecraft.world.level.chunk.PalettedContainer<BlockState>> SECTION_STATES =
             net.minecraft.world.level.chunk.PalettedContainer.codecRW(net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY, BlockState.CODEC,
@@ -1283,25 +1289,28 @@ public final class RouteNetwork extends SavedData {
             return size() > 512;
         }
     };
-    private final Map<Long, java.util.concurrent.CompletableFuture<java.util.Optional<CompoundTag>>> reading = new HashMap<>();
+    private record Reading(java.util.concurrent.CompletableFuture<java.util.Optional<CompoundTag>> read, long askedAt) {}
+
+    private final Map<Long, Reading> reading = new HashMap<>();
 
     /** A chunk that is not loaded, as it was saved; {@link #WAITING} while it is being read (the region files are read on their own thread). */
     private Saved fromSave(ServerLevel level, long key) {
         final long now = level.getGameTime();
         final Saved known = saved.get(key);
         if (known != null && now - known.readAt < SAVED_TICKS) return known;
-        final java.util.concurrent.CompletableFuture<java.util.Optional<CompoundTag>> read = reading.get(key);
-        if (read == null) {
-            reading.put(key, level.getChunkSource().chunkMap.read(new ChunkPos(key)));
+        Reading asked = reading.get(key);
+        if (asked != null && now - asked.askedAt() >= SAVED_TICKS) asked = null;
+        if (asked == null) {
+            reading.put(key, new Reading(level.getChunkSource().chunkMap.read(new ChunkPos(key)), now));
             return WAITING;
         }
-        if (!read.isDone()) return WAITING;
+        if (!asked.read().isDone()) return WAITING;
         reading.remove(key);
         Saved got;
         try {
-            got = decode(level, read.getNow(java.util.Optional.empty()).orElse(null), now);
+            got = decode(level, asked.read().getNow(java.util.Optional.empty()).orElse(null), asked.askedAt());
         } catch (RuntimeException unreadable) {
-            got = new Saved(true, now, 0, 0);
+            got = new Saved(true, asked.askedAt(), 0, 0);
         }
         saved.put(key, got);
         return got;
@@ -1322,8 +1331,13 @@ public final class RouteNetwork extends SavedData {
         return out;
     }
 
-    /** Now and then: lines that could not be seen completely are tried again, and buoys whose block is gone are dropped. */
+    /**
+     * Now and then: lines that could not be seen completely are tried again, buoys whose block is gone are dropped, and
+     * reads from the save that nobody took up are let go.
+     */
     private void sweep(ServerLevel level) {
+        final long now = level.getGameTime();
+        reading.values().removeIf(asked -> now - asked.askedAt() >= SAVED_TICKS);
         for (final Node node : new ArrayList<>(nodes.values())) {
             if (node.kind() != Kind.BUOY) continue;
             final LevelChunk chunk = level.getChunkSource().getChunkNow(node.pos().getX() >> 4, node.pos().getZ() >> 4);

@@ -111,7 +111,7 @@ final class FlightController {
     private static final int AIR_LOOK = 40;
     /**
      * Climbing to a line, an aircraft that has not come {@link #CLIMB_GAIN} blocks higher in this many ticks while the line
-     * is still more than a block above it cannot climb to it (the line is above where its burners can carry it).
+     * is still more than {@link Autopilot#SHORT_OF} above it cannot climb to it (the line is above where its burners can carry it).
      * Filling the balloon at full lever takes 20 to 30 seconds; so does the last of a climb near the ceiling.
      */
     private static final int CLIMB_STUCK_TICKS = 900;
@@ -270,7 +270,7 @@ final class FlightController {
     private static void faultOnPad(ServerLevel level, AircraftBlockEntity be, Runtime rt) {
         // The record of where it stands is what lets it be used again.
         if (be.at == null) be.at = be.origin != null ? be.origin : be.home;
-        final boolean beforeLeaving = be.at != null && be.at.equals(be.home) && !be.returning;
+        final boolean beforeLeaving = beforeLeaving(be);
         if (be.cargo) {
             if (beforeLeaving) {
                 be.cancelled = true;
@@ -298,6 +298,7 @@ final class FlightController {
      */
     private static void uncover(ServerLevel level, AircraftBlockEntity be) {
         if (!be.cargo) return;
+        firstStopAgain(be);
         final WantLedger ledger = WantLedger.get(level.getServer());
         final WantLedger.Key there = key(level, be.freightColony), home = key(level, be.homeColony);
         int left = 0;
@@ -321,6 +322,21 @@ final class FlightController {
         be.settled = false;
         if (left > 0) ledger.log(String.format("colony %d -> colony %d: the flight ended on the way; %d items stay in the aircraft's hold", be.homeColony, be.freightColony, left));
         be.setChanged();
+    }
+
+    /** At home, and not back from a flight: the flight has not left yet. */
+    private static boolean beforeLeaving(AircraftBlockEntity be) {
+        return be.at != null && be.at.equals(be.home) && !be.returning;
+    }
+
+    /**
+     * Before a round has left, its loading looks at its colonies in turn ({@link #load}), and any of them may be the one at
+     * {@link AircraftBlockEntity#stopAt}. A flight that ends there (called off, failed, its block gone) settles from the
+     * first colony on, so that none of them still counts goods as on their way. (Once it has left, the colonies before the
+     * one at stopAt were called at and are settled already.)
+     */
+    private static void firstStopAgain(AircraftBlockEntity be) {
+        if (!be.stops.isEmpty() && be.stopAt != 0 && beforeLeaving(be)) be.select(0);
     }
 
     private static void safely(Runnable step) {
@@ -382,7 +398,7 @@ final class FlightController {
      * Whether an aircraft other than {@code self} has this pilot on its way (flying, loading, unloading, going home), the
      * same way {@link Cargo#freePilot} counts it.
      */
-    private static boolean onItsWay(ServerLevel level, Mob pilot, @Nullable AircraftBlockEntity self) {
+    static boolean onItsWay(ServerLevel level, Mob pilot, @Nullable AircraftBlockEntity self) {
         int colony = 0, citizen = 0;
         if (pilot instanceof AbstractEntityCitizen entity && entity.getCitizenData() != null) {
             colony = entity.getCitizenData().getColony().getID();
@@ -831,6 +847,21 @@ final class FlightController {
         return citizen.getEntity().get();
     }
 
+    /**
+     * Whether the aircraft's pilot is gone for good: its colony (loaded) no longer has the citizen (it died), or no pilot
+     * was ever written down. Not for a pilot whose entity is only not there right now: its colony still knows it.
+     */
+    static boolean pilotGone(ServerLevel level, AircraftBlockEntity be) {
+        if (be.pilotColony <= 0) return be.pilot == null;
+        final IColony colony = IColonyManager.getInstance().getColonyByDimension(be.pilotColony, level.dimension());
+        return colony != null && colony.getCitizenManager().getCivilian(be.pilotCitizen) == null;
+    }
+
+    /** Away from home with its pilot gone for good: it can never fly home, and the clear command may take it away. */
+    static boolean leftWithoutPilot(ServerLevel level, AircraftBlockEntity be) {
+        return be.phase == Phase.PARKED && be.homeward && be.at != null && !be.at.equals(be.home) && pilotGone(level, be);
+    }
+
     // ---- pads ---------------------------------------------------------------------------------------------
 
     /** The pads of the airfield a pad belongs to, its own first (for a pad without an airfield: that pad alone). */
@@ -1101,6 +1132,16 @@ final class FlightController {
         if (rt.age % 5 == 0 && rt.homeTries < HOME_TRIES) Handling.rest(level, be, rt);
         if (rt.age % HOME_LOOK != 0) return;
         final Mob pilot = pilot(level, be);
+        if (pilot == null && pilotGone(level, be)) {
+            // Nobody will ever fly it home: said once, the surroundings are let go, and it waits for the clear command.
+            if (rt.homeTries < HOME_TRIES) {
+                rt.homeTries = HOME_TRIES;
+                Handling.release(rt);
+                rt.craft.ticket(false);
+                tell(be, "flight.note.pilot_gone_away", be.at.getX(), be.at.getY(), be.at.getZ());
+            }
+            return;
+        }
         // (Its home is kept for it; somebody can only stand there who was made there by command.)
         final List<BlockPos> back = be.home == null || !free(level, be.home, rt.craft.id()) ? List.of() : net.route(be.at, be.home, shipClass(be));
         if (pilot == null || back.size() < 2 || berthMissing(level, net, be.home)) {
@@ -1738,13 +1779,15 @@ final class FlightController {
     }
 
     /**
-     * Whether the aircraft cannot climb to {@code line}: still more than a block below it, it has not come
-     * {@link #CLIMB_GAIN} higher for {@link #CLIMB_STUCK_TICKS} ticks. Close to the line (or above it) the count starts again.
+     * Whether the aircraft cannot climb to {@code line}: still further below it than counts as at its height
+     * ({@link Autopilot#SHORT_OF}), it has not come {@link #CLIMB_GAIN} higher for {@link #CLIMB_STUCK_TICKS} ticks. Close
+     * to the line (or above it) the count starts again.
      */
     private static boolean stalled(Runtime rt, double line) {
         final double y = rt.craft.pos().y;
-        if (line - y <= 1.0 || y > rt.climbBest + CLIMB_GAIN) {
-            rt.climbBest = line - y <= 1.0 ? Double.NEGATIVE_INFINITY : y;
+        final boolean near = line - y <= Autopilot.SHORT_OF;
+        if (near || y > rt.climbBest + CLIMB_GAIN) {
+            rt.climbBest = near ? Double.NEGATIVE_INFINITY : y;
             rt.climbStuck = 0;
             return false;
         }
@@ -1774,16 +1817,20 @@ final class FlightController {
         reached(c.level, be, "too_high");
     }
 
-    /** Back at the point behind the blocked line: another way to the destination, else home, else wait here. */
+    /**
+     * Back at the point behind the blocked line: another way to the destination, else home, else wait here. Over the
+     * destination itself (rescued from distress while it was being placed over the pad, or waiting there for the pad to be
+     * free) the way is that one point: it goes down there.
+     */
     private static void reroute(AircraftBlockEntity be, Runtime rt, RouteNetwork net) {
         final BlockPos here = be.route.get(be.leg);
         // (Without the lines it goes round because of another ship; when the way round is gone meanwhile, the same way again.)
         List<BlockPos> way = be.destination == null ? List.of() : net.route(here, be.destination, shipClass(be), rt.avoid);
-        if (way.size() < 2 && !rt.avoid.isEmpty() && be.destination != null) {
+        if (way.isEmpty() && !rt.avoid.isEmpty() && be.destination != null) {
             rt.avoid.clear();
             way = net.route(here, be.destination, shipClass(be));
         }
-        if (way.size() < 2 && be.origin != null && !be.cancelled) {
+        if (way.isEmpty() && be.origin != null && !be.cancelled) {
             way = net.route(here, be.origin, shipClass(be));
             if (!way.isEmpty()) {
                 be.cancelled = true;
@@ -2287,12 +2334,20 @@ final class FlightController {
     private static void unload(ServerLevel level, AircraftBlockEntity be, Runtime rt, RouteNetwork net) {
         be.timer++;
         if (be.at == null || Handling.between(be)) return;
+        // (Before the lists and the colony are read: a round that never left counts from its first colony.)
+        firstStopAgain(be);
         final Craft c = rt.craft;
         final boolean carried = Cargo.pilotCarries(), berthOver = level.getGameTime() >= be.landed + Cargo.berthTicks();
         final WantLedger ledger = WantLedger.get(level.getServer());
         final WantLedger.Key there = key(level, be.freightColony), home = key(level, be.homeColony);
         final BuildingAirfield here = Cargo.airfieldAt(level, be.at);
         if (!be.at.equals(be.home)) {
+            if (carried && pilotGone(level, be)) {
+                // The pilot died here: nobody carries any more and nobody flies home. The cargo is settled as it lies (what
+                // is in the hold stays there), and the aircraft waits as one that cannot go home (see goHome).
+                stayAway(level, be, rt);
+                return;
+            }
             if (!be.settled) {
                 if (Handling.move(level, be, rt, Handling.Flow.UNLOAD_THERE)) return;
                 // The store is full: with somebody carrying, the rest waits for room (couriers empty the store) until the berth is over.
@@ -2769,22 +2824,25 @@ final class FlightController {
     }
 
     /**
-     * Takes away every aircraft that was given up (STRANDED) and is loaded here. What is in its hold is not lost: it goes
-     * to the player who gave the order (what does not fit falls at that player's feet), or, without a player, falls where
-     * the aircraft was. A pilot still on the seat is brought to the ground by the boarding code (the ship is gone).
+     * Takes away every aircraft that was given up (STRANDED), or that stands away from home with its pilot gone for good
+     * ({@link #leftWithoutPilot}), and is loaded here. What is in its hold and its fuel store is not lost: it goes to the
+     * player who gave the order (what does not fit falls at that player's feet), or, without a player, falls where the
+     * aircraft was. A pilot still on the seat is brought to the ground by the boarding code (the ship is gone).
      */
     static Answer clear(ServerLevel level, @Nullable ServerPlayer receiver) {
         int ships = 0, goods = 0;
         Vec3 where = Vec3.ZERO;
         for (final AircraftBlockEntity be : loaded(level)) {
-            if (be.phase != Phase.STRANDED) continue;
+            if (be.phase != Phase.STRANDED && !leftWithoutPilot(level, be)) continue;
             final Runtime rt = runtime(be);
             if (rt == null || rt.craft.ship.isRemoved()) continue;
             final Craft c = rt.craft;
             where = c.pos();
+            final List<ItemStack> out = new ArrayList<>();
             final IItemHandler hold = Cargo.hold(c);
-            for (int slot = 0; slot < hold.getSlots(); slot++) {
-                final ItemStack stack = hold.extractItem(slot, Integer.MAX_VALUE, false);
+            for (int slot = 0; slot < hold.getSlots(); slot++) out.add(hold.extractItem(slot, Integer.MAX_VALUE, false));
+            for (int slot = 0; slot < be.store.getContainerSize(); slot++) out.add(be.store.removeItemNoUpdate(slot));
+            for (final ItemStack stack : out) {
                 if (stack.isEmpty()) continue;
                 goods += stack.getCount();
                 if (receiver != null) ItemHandlerHelper.giveItemToPlayer(receiver, stack);
