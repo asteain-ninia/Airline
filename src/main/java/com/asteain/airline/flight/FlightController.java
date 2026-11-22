@@ -2734,7 +2734,26 @@ final class FlightController {
         return new Answer(true, "flight.spawned", pad.getX(), pad.getY(), pad.getZ());
     }
 
+    /** Where a flight sent by command lands, for that aircraft. */
+    @FunctionalInterface
+    private interface Destination {
+        Landing find(RouteNetwork net, AircraftBlockEntity be, Runtime rt);
+    }
+
+    /** The pad it lands on: the one asked for, or another pad of that airfield (its own home is never exchanged). */
     static Answer send(ServerLevel level, BlockPos from, BlockPos to, boolean round, @Nullable Mob pilot) {
+        return send(level, from, round, pilot, (net, be, rt) -> landing(level, net, from, to, rt.craft.id(), to.equals(be.home), shipClass(be)));
+    }
+
+    /**
+     * To a colony: the first of its places that takes the class (see {@link Cargo#landingIn}). The pilot is the aircraft's
+     * own, or one of the airfield's that its home belongs to (an anchorage's: its colony's airfield) that is free.
+     */
+    static Answer sendToColony(ServerLevel level, BlockPos from, int colony, boolean round) {
+        return send(level, from, round, null, (net, be, rt) -> Cargo.landingIn(level, net, from, colony, rt.craft.id(), shipClass(be)).landing());
+    }
+
+    private static Answer send(ServerLevel level, BlockPos from, boolean round, @Nullable Mob asked, Destination destination) {
         final RouteNetwork net = RouteNetwork.get(level);
         AircraftBlockEntity be = null;
         for (final AircraftBlockEntity aircraft : loaded(level)) if (from.equals(aircraft.at)) be = aircraft;
@@ -2743,9 +2762,15 @@ final class FlightController {
         if (be.phase != Phase.PARKED) return new Answer(false, "flight.busy");
         if (be.modifying) return new Answer(false, "flight.modifying");
         if (!be.lacks.isEmpty()) return new Answer(false, "flight.unfit", Shipyard.partNames(be.lacks));
+        Mob pilot = asked;
+        if (pilot == null) {
+            pilot = pilot(level, be);
+            if (pilot != null && onItsWay(level, pilot, be)) pilot = null;
+            final BuildingAirfield home = Cargo.airfieldAt(level, be.home), crew = home == null ? null : Cargo.storeOf(home);
+            if (pilot == null && crew != null) pilot = Cargo.freePilot(level, crew, be);
+        }
         if (pilot == null) return new Answer(false, "flight.no_pilot");
-        // The pad it lands on: the one asked for, or another pad of that airfield (its own home is never exchanged).
-        final Landing landing = landing(level, net, from, to, rt.craft.id(), to.equals(be.home), shipClass(be));
+        final Landing landing = destination.find(net, be, rt);
         if (landing.pad() == null) return new Answer(false, landing.why());
         final List<BlockPos> way = net.route(from, landing.pad(), shipClass(be));
         final long fuelNeeded = Fuel.need(rt.craft.type, flightTicks(net, way, rt.craft.type) * (round ? 2 : 1));
@@ -2916,23 +2941,25 @@ final class FlightController {
     }
 
     /**
-     * Forgets the aircraft of a home that are not loaded here now: their lines leave the timetable, so that the pad is no
+     * Forgets the aircraft of these homes that are not loaded here now: their lines leave the timetable, so that the pad is no
      * longer kept for them. For an aircraft that is gone for good without having been taken away by the clear command
      * (its ship was removed by other means); an aircraft that still exists writes its line again when it is loaded.
      */
-    static Answer forget(ServerLevel level, BlockPos home) {
+    static Answer forget(ServerLevel level, java.util.Collection<BlockPos> homes) {
         loaded(level);
         final Timetable table = Timetable.get(level.getServer());
         final String dimension = level.dimension().location().toString();
+        final java.util.Set<BlockPos> emptied = new java.util.HashSet<>();
         int dropped = 0;
         for (final Timetable.Entry entry : table.entries()) {
-            if (!entry.dimension().equals(dimension) || !home.equals(entry.home()) || LOADED.containsKey(entry.ship())) continue;
+            if (!entry.dimension().equals(dimension) || !homes.contains(entry.home()) || LOADED.containsKey(entry.ship())) continue;
             table.remove(entry.ship());
             Airspace.get(level.getServer()).remove(entry.ship());
+            emptied.add(entry.home());
             dropped++;
         }
         // A pilot may have been left waiting where one of them stood.
-        if (dropped > 0) safely(() -> sendPilotsHome(level, home));
+        for (final BlockPos home : emptied) safely(() -> sendPilotsHome(level, home));
         return dropped == 0 ? new Answer(false, "flight.forget.none") : new Answer(true, "flight.forget.done", dropped);
     }
 

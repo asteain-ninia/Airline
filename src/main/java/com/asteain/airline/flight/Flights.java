@@ -94,9 +94,9 @@ public final class Flights {
         return available() ? FlightController.cancel(level, home) : OFF;
     }
 
-    /** Drops the timetable's lines of the aircraft of this home that are not loaded now (for an aircraft that is gone for good). */
-    public static Answer forget(ServerLevel level, BlockPos home) {
-        return available() ? FlightController.forget(level, home) : OFF;
+    /** Drops the timetable's lines of the aircraft of these homes that are not loaded now (for an aircraft that is gone for good). */
+    public static Answer forget(ServerLevel level, java.util.Collection<BlockPos> homes) {
+        return available() ? FlightController.forget(level, homes) : OFF;
     }
 
     /** The same for every home that is no airfield's pad any more (its colony or its airfield is gone). */
@@ -515,6 +515,15 @@ public final class Flights {
     /** Sends the aircraft that stands on the pad {@code from} to the pad {@code to}, flown by the given pilot; back again when {@code round}. */
     public static Answer send(ServerLevel level, BlockPos from, BlockPos to, boolean round, @Nullable Mob pilot) {
         return available() ? FlightController.send(level, from, to, round, pilot) : OFF;
+    }
+
+    /**
+     * Sends the aircraft that stands on the pad {@code from} to the colony {@code colony}: to the first of its places that
+     * takes the aircraft's class and has a free pad with a way to it (as cargo flights choose). Flown by the aircraft's own
+     * pilot, or by one of its airfield's that no other aircraft has on its way.
+     */
+    public static Answer sendToColony(ServerLevel level, BlockPos from, int colony, boolean round) {
+        return available() ? FlightController.sendToColony(level, from, colony, round) : OFF;
     }
 
     /**

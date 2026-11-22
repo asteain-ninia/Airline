@@ -836,6 +836,16 @@ final class FlightSuite {
         s.step("facilities: fleet: buttons, result", () -> {
             int atAnchorages = Flights.anchoredFleet(level, medium.building());
             s.soft("facilities / fleet: one aircraft is home at the airfield again, the other still at an anchorage", atAnchorages == 1, "at anchorages " + atAnchorages);
+            // The commands that name a colony find the aircraft whose home is one of its anchorages as well.
+            final BlockPos woodPad = wood.building().pad(), mirroredPad = mirrored.building().pad();
+            AircraftBlockEntity anchored = null;
+            for (AircraftBlockEntity each : Flights.aircraft(level)) if ((woodPad.equals(each.home) || mirroredPad.equals(each.home)) && each.home.equals(each.at)) anchored = each;
+            final AircraftBlockEntity moving = anchored;
+            final Flights.Answer sent = moving == null ? null : Flights.send(level, moving.at, woodPad.equals(moving.home) ? mirroredPad : woodPad, false, fm.pilot);
+            final List<String> said = command(level, "airline flight cancel " + medium.colony.getID());
+            s.soft("facilities / fleet: /airline flight cancel <colony> calls off the flight of an aircraft whose home is one of the colony's anchorages",
+                    sent != null && sent.ok() && moving.phase == Phase.PARKED && said.stream().anyMatch(line -> line.contains("before take-off")),
+                    (sent == null ? "no aircraft at an anchorage" : sent.text().getString()) + " | " + said + " | " + (moving == null ? "" : moving.phase));
         });
     }
 
