@@ -230,6 +230,12 @@ public final class AircraftType {
      * and as exactly).
      */
     public double fastDescentRate = 0.8, slowDescentWithin = 3.0;
+    /** Notches taken off the lever that holds the height for the first part of a landing; 0: lower the height target as usual. */
+    public int dropDrop = 0;
+    /** Blocks to leave for the slow descent, and seconds of downward travel allowed for while the hot air comes back. */
+    public double dropUntil = 2.0, dropLeadSeconds = 3.0;
+    /** Average blocks per second with the lever held down, for the plans of flights. */
+    public double dropSpeed = 1.0;
     /**
      * 1: the throttle levers are moved a few steps at a time only into and out of the manoeuvres under way (ahead,
      * astern, the gentle turns); a turn on the spot and a slow push set them at once (in the stratus and the oonagi the

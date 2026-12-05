@@ -133,6 +133,13 @@ final class FlightController {
         /** Placing over a pad: the heading at a right angle to the pad's that is gone across in, how far to the right of the middle the centre of mass is put then, and how often that was done again. */
         double acrossHeading, acrossAim;
         int alignRounds;
+        /** The first look at the descent, and whether the steady drop has given way to the slow descent. */
+        boolean dropPending;
+        /** Ticks of the drop so far without the ship going down at all (a lever that still holds it: the slow descent takes over). */
+        int dropStill;
+        /** The phase last seen by fly() and the age it began at: each phase's length goes to the log (a return took twice as long as the way out, and the log could not say where). */
+        Phase seenPhase;
+        int seenSince;
         Vec3 from = Vec3.ZERO, to = Vec3.ZERO;
         double heading;
         Phase resume = Phase.RETREAT;
@@ -544,6 +551,8 @@ final class FlightController {
 
     /** How long the ship's connector is given to join the pier's (ticks); then the aircraft is fixed where it is, as without one. */
     private static final int DOCK_TICKS = 200;
+    /** A drop that has not taken the ship down for this long (the hot air is slow to go after a long climb) gives way to the slow descent. */
+    private static final int DROP_STILL_TICKS = 200;
     /** How long it waits for its connectors to come in before it leaves all the same (ticks). */
     private static final int UNDOCK_TICKS = 100;
 
@@ -994,7 +1003,9 @@ final class FlightController {
                 final double next = legHeight(net, be.route, i);
                 if (Math.abs(next - at.y) > 1.5) {
                     final Vec3 shifted = new Vec3(at.x, next, at.z);
-                    plan.then(shifted, Math.round(Math.abs(next - at.y) / Math.max(0.1, next > at.y ? c.type.climbSpeed : c.type.fastDescentRate) * 20.0));
+                    // Between lines the height target is moved the whole way; the fixed lever is used on landing.
+                    final double rate = next > at.y ? c.type.climbSpeed : c.type.fastDescentRate;
+                    plan.then(shifted, Math.round(Math.abs(next - at.y) / Math.max(0.1, rate) * 20.0));
                     at = shifted;
                 }
             }
@@ -1003,10 +1014,24 @@ final class FlightController {
             // Placed over the pad (beside the pier at an anchorage), then down onto it.
             final BlockPos spot = berthBlock(c.level, net, be.destination, c.type);
             final Vec3 over = new Vec3(spot.getX() + 0.5, at.y, spot.getZ() + 0.5);
-            if (be.phase != Phase.DESCEND) plan.then(over, Math.round(c.type.alignSeconds * 20.0));
+            final boolean descending = be.phase == Phase.DESCEND;
+            if (!descending) plan.then(over, Math.round(c.type.alignSeconds * 20.0));
             final double rest = be.destination.getY() + 1 + be.restOffset;
-            final double down = Math.max(0, at.y - rest), slowly = Math.min(down, c.type.slowDescentWithin);
-            plan.then(new Vec3(over.x, rest, over.z), Math.round(((down - slowly) / c.type.fastDescentRate + slowly / c.type.descentRate) * 20.0) + 60);
+            final double down = Math.max(0, at.y - rest);
+            final boolean drop = rt.pilot.dropping() || ((!descending || rt.dropPending) && down > c.type.dropUntil);
+            final double seconds;
+            if (c.type.dropDrop > 0 && drop) {
+                // Dropped to where the hot air is let back, sinking on to the drop's last height while it comes, then the
+                // last blocks lowered as without a drop.
+                final double speed = Math.max(0.1, c.type.dropSpeed), last = Math.min(down, c.type.dropUntil);
+                final double dropped = Math.max(0, down - last - speed * c.type.dropLeadSeconds);
+                final double slowly = Math.min(last, c.type.slowDescentWithin);
+                seconds = dropped / speed + (down > last ? c.type.dropLeadSeconds : 0) + (last - slowly) / c.type.fastDescentRate + slowly / c.type.descentRate;
+            } else {
+                final double slowly = Math.min(down, c.type.slowDescentWithin);
+                seconds = (down - slowly) / c.type.fastDescentRate + slowly / c.type.descentRate;
+            }
+            plan.then(new Vec3(over.x, rest, over.z), Math.round(seconds * 20.0) + 60);
         }
         return plan.build(c.id(), c.level.dimension().location().toString(), now);
     }
@@ -1456,7 +1481,7 @@ final class FlightController {
         final Craft c = rt.craft;
         c.ticket(true);
         final Autopilot ap = rt.pilot;
-        ap.altTarget = c.pos().y;
+        ap.stopDropping();
         if (be.route.isEmpty() || be.destination == null) {
             be.route = new ArrayList<>(List.of(be.destination == null ? BlockPos.containing(c.pos()) : be.destination));
             be.leg = 0;
@@ -1490,6 +1515,11 @@ final class FlightController {
         final Autopilot ap = rt.pilot;
         final boolean decide = rt.age % c.type.period == 0;
         if (decide) c.dialToAir();
+        if (be.phase != rt.seenPhase) {
+            if (rt.seenPhase != null) LOGGER.atLevel(STEPS).log("[Airline/flight] {} took {} s; now {}.", rt.seenPhase, String.format("%.1f", (rt.age - rt.seenSince) / 20.0), be.phase);
+            rt.seenPhase = be.phase;
+            rt.seenSince = rt.age;
+        }
         if (be.phase != Phase.CLIMB && be.phase != Phase.ALTITUDE) {
             rt.climbBest = Double.NEGATIVE_INFINITY;
             rt.climbStuck = 0;
@@ -1607,15 +1637,18 @@ final class FlightController {
                 }
             }
             case ALIGN -> {
-                // Over the pad: first across the pad's heading, then along it, the ship is placed over the middle of the pad;
-                // a pilot cannot walk off a ship that rests half a block off the world's block grid.
                 ap.tick();
                 if (ap.placed || ++be.timer > 900) {
                     final Vec3 middle = Vec3.atBottomCenterOf(berthBlock(c.level, net, be.destination, c.type).below());
-                    final boolean forced = redoAcrossNext && rt.placeStep == 1 && ap.placed && !airborne(net, be.destination);
+                    if (rt.placeStep == 0) {
+                        placeAlong(be, rt, middle);
+                        break;
+                    }
+                    final boolean onPad = !airborne(net, be.destination);
+                    final boolean forced = redoAcrossNext && ap.placed && onPad;
                     if (forced) redoAcrossNext = false;
                     final double off = forced ? 0.5 : across(c, rt.heading, middle);
-                    if (rt.placeStep == 1 && ap.placed && Math.abs(off) > ap.placeWithin && rt.alignRounds < 2 && !airborne(net, be.destination)) {
+                    if (ap.placed && Math.abs(off) > ap.placeWithin && rt.alignRounds < 2 && onPad) {
                         acrossRedone++;
                         // Turning from across onto the pad's heading carries a ship sideways (koeda: 0.3 to 0.4 of a
                         // block at full turning speed, up to 0.2 with the slow turn), and going along the heading cannot take it
@@ -1631,14 +1664,10 @@ final class FlightController {
                         // It stays over the pad longer than planned: the others are told (one seated on its pad waits for it,
                         // instead of leaving by the old plan and stopping in the air: c139 traffic).
                         replan(be, rt, 0);
-                    } else if (rt.placeStep++ == 0) {
-                        // Along the pad's heading it is the aircraft's own block (the middle of the hull's floor) that is put
-                        // over the middle of the pad, not the centre of mass: a design whose centre of mass lies ahead of
-                        // its lift hangs with its nose down, its floor behind its centre of mass, and came down a third of
-                        // a block astern of the middle; a pilot cannot step off a ship that lies that far into the next block.
-                        ap.placeAt(rt.heading, middle.x, middle.z, true);
-                        be.timer = 0;
                     } else {
+                        if (onPad && ap.placed && Math.abs(off) <= ap.placeWithin) {
+                            LOGGER.atLevel(STEPS).log("[Airline/flight] the aircraft is within {} blocks across the middle of the pad: no further placing across.", ap.placeWithin);
+                        }
                         // Down onto the pad with the aircraft's own block kept over the middle of the pad: left to itself
                         // for the half minute of the descent a ship drifts (a third of a block was measured).
                         ap.placeAt(rt.heading, middle.x, middle.z, true);
@@ -1646,6 +1675,7 @@ final class FlightController {
                         // heavy stratus drifted a block off the pier during its long descent and did not dock).
                         ap.placeWithin = c.type.placeWithin;
                         be.phase = Phase.DESCEND;
+                        rt.dropPending = c.type.dropDrop > 0;
                         rt.still = 0;
                     }
                 }
@@ -1655,11 +1685,31 @@ final class FlightController {
                 // At an anchorage there is no floor to come down onto: the aircraft is brought to rest at the pier's height
                 // and held there (and fixed, as on a pad), the controller kept on.
                 final boolean held = airborne(net, be.destination);
-                // Fast while high, the last blocks slowly.
-                final double rate = ap.altTarget - rest > c.type.slowDescentWithin ? c.type.fastDescentRate : c.type.descentRate;
-                ap.altTarget = Math.max(held ? rest : rest - 0.4, ap.altTarget - rate / 20.0);
+                if (rt.dropPending) {
+                    rt.dropPending = false;
+                    if (ap.shouldDrop(rest)) {
+                        final int lever = ap.startDrop();
+                        rt.dropStill = 0;
+                        LOGGER.atLevel(STEPS).log("[Airline/flight] dropping toward {} with the burner lever at {}.", be.destination, lever);
+                    }
+                    replan(be, rt, 0);
+                }
+                if (ap.dropping()) {
+                    rt.dropStill = c.vel().y < -0.2 ? 0 : rt.dropStill + 1;
+                    if (!ap.shouldDrop(rest) || rt.dropStill > DROP_STILL_TICKS) {
+                        ap.endDrop(held ? rest : rest - 0.4);
+                        LOGGER.atLevel(STEPS).log("[Airline/flight] slow descent toward {} begins {} blocks above rest at {} blocks per second down.",
+                                be.destination, c.pos().y - rest, -c.vel().y);
+                        replan(be, rt, 0);
+                    }
+                } else {
+                    // Fast while high, the last blocks slowly (after a drop as well: it hands over near the bottom).
+                    final double rate = ap.altTarget - rest > c.type.slowDescentWithin ? c.type.fastDescentRate : c.type.descentRate;
+                    ap.altTarget = Math.max(held ? rest : rest - 0.4, ap.altTarget - rate / 20.0);
+                }
                 // Over a floor's connector: the bottom connector is let out on the way down, and the two pull each other
-                // into place (the connectors are what lines the aircraft up on the pad).
+                // into place (the connectors are what lines the aircraft up on the pad). Wait for the slow descent to
+                // drive the target down; while the burner lever is held down the target only follows the ship.
                 // Out over the floor's connector, but it does not come down to rest (its head sits on the edge of the pit):
                 // taken in again after a while, and down onto the floor.
                 if (!held && rt.floorDock == 1 && ap.altTarget <= rest - 0.39 && c.pos().y >= rest + 0.12 && ++rt.floorDockTicks > DOCK_TICKS) {
@@ -1669,7 +1719,7 @@ final class FlightController {
                     note(be, "the connectors did not join; down onto the floor");
                     rt.floorDock = -2;
                 }
-                if (!held && rt.floorDock == 0 && ap.altTarget - rest < FLOOR_DOCK_FROM) {
+                if (!held && !ap.dropping() && rt.floorDock == 0 && ap.altTarget - rest < FLOOR_DOCK_FROM) {
                     final AircraftType.Dock bottom = floorDock(c.level, net, be.destination, c.type);
                     if (bottom != null) {
                         c.dockLever(bottom.lever(), 15);
@@ -1942,8 +1992,9 @@ final class FlightController {
         }
         final RouteNetwork.Node node = be.destination == null ? null : net.node(be.destination);
         rt.heading = node == null ? rt.craft.yaw() : node.heading();
-        // Across first: the heading at a right angle to the pad's that is nearer to where the nose points now.
-        rt.acrossHeading = Math.abs(Autopilot.wrap(rt.heading + 90 - rt.craft.yaw())) <= 90 ? rt.heading + 90 : rt.heading - 90;
+        final double yaw = rt.craft.yaw();
+        // The heading at a right angle to the pad's that is nearer to where the nose points now.
+        rt.acrossHeading = Math.abs(Autopilot.wrap(rt.heading + 90 - yaw)) <= 90 ? rt.heading + 90 : rt.heading - 90;
         rt.acrossAim = 0;
         rt.alignRounds = 0;
         // As closely as ever, beside a pier and over a floor's connector as well (placed only to half a block, the
@@ -1952,12 +2003,33 @@ final class FlightController {
         rt.pilot.placeWithin = rt.craft.type.placeWithin;
         rt.floorDock = 0;
         rt.floorDockTicks = 0;
-        placeAcross(rt, Vec3.atBottomCenterOf(be.destination == null ? BlockPos.containing(rt.craft.pos()) : berthBlock(level, net, be.destination, AircraftType.of(be.type)).below()));
+        final Vec3 p = rt.craft.pos();
+        final Vec3 middle = Vec3.atBottomCenterOf(be.destination == null ? BlockPos.containing(p) : berthBlock(level, net, be.destination, rt.craft.type).below());
         rt.placeStep = 0;
+        if (airborne(net, be.destination)) {
+            placeAcross(rt, middle);
+        } else {
+            final double dx = middle.x - p.x, dz = middle.z - p.z;
+            if (Math.hypot(dx, dz) <= 2.0 * rt.pilot.placeWithin) {
+                LOGGER.atLevel(STEPS).log("[Airline/flight] the aircraft is already near the middle of the pad: skipped moving toward it first.");
+                placeAlong(be, rt, middle);
+            } else {
+                final double toward = Math.toDegrees(Math.atan2(dz, dx));
+                final double approach = Math.abs(Autopilot.wrap(toward - yaw)) <= 90 ? toward : toward + 180;
+                rt.pilot.placeAt(approach, middle.x, middle.z);
+            }
+        }
         be.phase = Phase.ALIGN;
         be.timer = 0;
         be.setChanged();
         replan(be, rt, 0);
+    }
+
+    /** Along the pad the aircraft's own block is placed over the middle: its floor must line up with the world's grid. */
+    private static void placeAlong(AircraftBlockEntity be, Runtime rt, Vec3 middle) {
+        rt.pilot.placeAt(rt.heading, middle.x, middle.z, true);
+        rt.placeStep = 1;
+        be.timer = 0;
     }
 
     /** Across the pad: the centre of mass is put {@code acrossAim} to the right of the middle (looking along the pad's heading). */

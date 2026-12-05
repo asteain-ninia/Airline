@@ -16,6 +16,7 @@ final class Autopilot {
     /** Height to keep (world y of the ship's own position). */
     double altTarget;
     private double integral, carry;
+    private boolean dropping;
     /** The leg being flown, world coordinates. */
     private double ax, az, bx, bz;
     private boolean guide;
@@ -179,6 +180,41 @@ final class Autopilot {
         carry = 0;
     }
 
+    /** Whether there is room to drop, allowing for the way the ship will keep going while the hot air comes back. */
+    boolean shouldDrop(double rest) {
+        final double projected = c.pos().y - rest + Math.min(0.0, c.vel().y) * t.dropLeadSeconds;
+        return t.dropDrop > 0 && projected > t.dropUntil;
+    }
+
+    /** Takes a fixed number of notches off the current balance and leaves the lever there. */
+    int startDrop() {
+        dropping = true;
+        altTarget = c.pos().y;
+        final int lever = (int) Math.round(Math.max(0, Math.min(15, t.hoverLever + integral - t.dropDrop)));
+        c.burner(lever);
+        return lever;
+    }
+
+    boolean dropping() {
+        return dropping;
+    }
+
+    /**
+     * The height keeper takes over, with the same balance as before the drop, aiming where the ship will have come to
+     * rest once the hot air is back (its downward speed for the design's dropLeadSeconds further down, no lower than
+     * {@code lowest}): aimed at where it is, it pushed the ship back up the blocks it still sank.
+     */
+    void endDrop(double lowest) {
+        dropping = false;
+        altTarget = Math.max(lowest, Math.min(c.pos().y, c.pos().y + c.vel().y * t.dropLeadSeconds));
+    }
+
+    /** No drop any more, the height kept where the ship is (a flight taken up again). */
+    void stopDropping() {
+        dropping = false;
+        altTarget = c.pos().y;
+    }
+
     /**
      * Raises the height target toward {@code goal} at the design's climbing rate, more slowly over the last three
      * blocks (down to a quarter of the rate): hot air comes and goes slowly, and what is too much at the top takes long
@@ -254,8 +290,9 @@ final class Autopilot {
                 }
             }
         }
+        if (dropping) altTarget = c.pos().y;
         if (tick % t.period != 0) return;
-        height();
+        if (!dropping) height();
         deciding = true;
         try {
             if (halting) {
