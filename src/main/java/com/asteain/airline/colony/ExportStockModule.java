@@ -175,12 +175,16 @@ public class ExportStockModule extends MinimumStockModule implements IBuildingEv
     }
 
     /**
-     * What this colony cannot get by itself: the requests that wait for the player and ask for one named item.
-     * (Requests for a tool class, food, a tag or a list of alternatives are left out: they do not name an item.)
+     * What this colony cannot get by itself: the requests that wait for the player or in the retry queue and ask for one
+     * named item. (Requests for a tool class, food, a tag or a list of alternatives are left out: they do not name an item.)
+     * The retry queue counts as well: MineColonies tries a request there three times, some eleven minutes apart, before
+     * it gives it to the player, and air freight that waited for that came half an hour late.
      */
     private Map<Item, Integer> unmetWants(IRequestManager requests) {
         Map<Item, Integer> wants = new LinkedHashMap<>();
-        for (IToken<?> token : new ArrayList<>(requests.getPlayerResolver().getAllAssignedRequests())) {
+        List<IToken<?>> unresolved = new ArrayList<>(requests.getPlayerResolver().getAllAssignedRequests());
+        unresolved.addAll(requests.getRetryingRequestResolver().getAllAssignedRequests());
+        for (IToken<?> token : unresolved) {
             IRequest<?> request = requestOrNull(requests, token);
             if (request == null || !(request.getRequest() instanceof Stack stack) || stack.getStack().isEmpty()) continue;
             if (request.getRequester().getId().equals(building.getRequester().getId())) continue; // the airfield's own
