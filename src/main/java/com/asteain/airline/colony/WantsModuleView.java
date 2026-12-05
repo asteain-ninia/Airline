@@ -18,7 +18,7 @@ import java.util.List;
 public class WantsModuleView extends AbstractBuildingModuleView {
     public static final String TAB_KEY = "com." + Airline.MOD_ID + ".gui.airfield.wants";
 
-    public record Want(ResourceLocation item, int wanted, int onTheWay) {}
+    public record Want(ResourceLocation item, int wanted, int onTheWay, WantsModule.Status status) {}
 
     /** A colony: its name, whether it is this airfield's own, what it wants, and how many more items there are than shown. */
     public record Row(String name, boolean own, List<Want> wants, int more) {}
@@ -33,7 +33,9 @@ public class WantsModuleView extends AbstractBuildingModuleView {
             final String name = buf.readUtf();
             final boolean own = buf.readBoolean();
             final List<Want> wants = new ArrayList<>();
-            for (int j = buf.readVarInt(); j > 0; j--) wants.add(new Want(buf.readResourceLocation(), buf.readVarInt(), buf.readVarInt()));
+            for (int j = buf.readVarInt(); j > 0; j--) {
+                wants.add(new Want(buf.readResourceLocation(), buf.readVarInt(), buf.readVarInt(), buf.readEnum(WantsModule.Status.class)));
+            }
             rows.add(new Row(name, own, wants, buf.readVarInt()));
         }
         version++;

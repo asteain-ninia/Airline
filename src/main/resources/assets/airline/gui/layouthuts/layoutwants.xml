@@ -3,9 +3,9 @@
     <image source="minecolonies:textures/gui/builderhut/builder_paper.png" size="190 244"/>
     <text id="desc" size="130 11" pos="30 14" textalign="MIDDLE" color="black" label="$(com.airline.gui.wants.desc)"/>
     <list id="colonies" size="164 196" pos="13 28">
-        <box size="100% 100" linewidth="1">
+        <box size="100% 27" linewidth="1">
             <text id="name" size="155 11" pos="3 2" color="black"/>
-            <text id="wants" size="155 84" pos="3 14" color="black" wrap="true" textalign="TOP_LEFT"/>
+            <text id="wants" size="155 10" pos="3 14" color="black" wrap="true" linespace="1" textalign="TOP_LEFT"/>
         </box>
     </list>
 </window>
