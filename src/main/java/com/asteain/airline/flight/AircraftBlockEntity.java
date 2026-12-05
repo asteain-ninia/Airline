@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.LongArrayTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
@@ -21,6 +22,8 @@ import java.util.UUID;
  * only touched when the flying part is available.</p>
  */
 public final class AircraftBlockEntity extends BlockEntity {
+    public static final String SLEEPING_ABOARD_NOTE = "commands.airline.flight.note.sleeping_aboard";
+
     /** What the aircraft is doing. Saved by name. */
     public enum Phase {
         PARKED, BOARDING, CLIMB, CRUISE, RETREAT, HOLD, ALIGN, DESCEND, DISEMBARK, WAIT,
@@ -144,7 +147,7 @@ public final class AircraftBlockEntity extends BlockEntity {
     public String carryFlow = "", carryItem = "";
     public int carryCount;
     public boolean carryReturning;
-    /** The last thing worth telling an administrator (plain English; shown by the status command and written to the log). */
+    /** The last thing worth telling an administrator (shown by the status command and written to the log). */
     public String note = "";
     /** Why the flight was cancelled, when it was not for a blocked line: the message to give when it is over ("" for the usual one). */
     public String cancelNote = "";
@@ -170,6 +173,14 @@ public final class AircraftBlockEntity extends BlockEntity {
     public boolean flying() {
         return phase != Phase.PARKED && phase != Phase.BOARDING && phase != Phase.DISEMBARK && phase != Phase.WAIT && phase != Phase.STRANDED && phase != Phase.DISTRESS
                 && phase != Phase.LOAD && phase != Phase.UNLOAD;
+    }
+
+    public boolean pilotSleepingAboard() {
+        return phase == Phase.BOARDING && SLEEPING_ABOARD_NOTE.equals(note);
+    }
+
+    public Component noteText() {
+        return SLEEPING_ABOARD_NOTE.equals(note) ? Component.translatable(note) : Component.literal(note);
     }
 
     private static void putPos(CompoundTag tag, String key, @Nullable BlockPos pos) {

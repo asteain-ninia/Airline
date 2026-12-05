@@ -79,6 +79,7 @@
   "commands.airline.flight.none": "No aircraft are loaded in this dimension.",
   "commands.airline.flight.line": "Aircraft (%s), home %s, at %s: %s. %s",
   "commands.airline.flight.note.not_boarded": "Flight cancelled: the pilot didn't reach the seat in time.",
+  "commands.airline.flight.note.sleeping_aboard": "The pilot is asleep in the seat. The aircraft will depart in the morning.",
   "commands.airline.flight.note.not_left": "The pilot can't get off the landed aircraft. The aircraft stays anchored and waits. Please check on it.",
   "commands.airline.flight.note.cancelled": "Flight cancelled: the route was blocked with no alternative. The aircraft is back where it started.",
   "commands.airline.flight.note.no_way_back": "The aircraft stays where it landed: there is no route back, or no pilot.",

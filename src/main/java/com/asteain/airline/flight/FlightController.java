@@ -16,6 +16,10 @@ import com.minecolonies.api.colony.ICivilianData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
+import com.minecolonies.api.util.CompatibilityUtils;
+import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.api.util.constant.HappinessConstants;
+import com.minecolonies.core.network.messages.client.SleepingParticleMessage;
 import com.mojang.logging.LogUtils;
 import dev.ryanhcode.sable.api.SubLevelAssemblyHelper;
 import dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle;
@@ -109,6 +113,8 @@ final class FlightController {
      */
     /** Seated and waiting for the air to be free, an aircraft looks again this often (ticks). */
     private static final int AIR_LOOK = 40;
+    /** The interval used by the guard AI to send its sleeping particle. */
+    private static final int SLEEP_PARTICLE_INTERVAL = 30;
     /**
      * Climbing to a line, an aircraft that has not come {@link #CLIMB_GAIN} blocks higher in this many ticks while the line
      * is still more than {@link Autopilot#SHORT_OF} above it cannot climb to it (the line is above where its burners can carry it).
@@ -1095,7 +1101,8 @@ final class FlightController {
             if (to != null) arrives = Math.max(now, leaves) + flightTicks(net, net.route(be.at, to, shipClass(be)), c.type);
         }
         // Whole seconds: the line is only written again when something changed that somebody could read.
-        table.put(new Timetable.Entry(c.id(), level.dimension().location().toString(), be.home, be.flying() ? null : be.at, to, leaves, arrives / 20 * 20, be.phase.name()));
+        final String state = be.pilotSleepingAboard() ? AircraftBlockEntity.SLEEPING_ABOARD_NOTE : be.phase.name();
+        table.put(new Timetable.Entry(c.id(), level.dimension().location().toString(), be.home, be.flying() ? null : be.at, to, leaves, arrives / 20 * 20, state));
     }
 
     // ---- on the ground ------------------------------------------------------------------------------------
@@ -1103,6 +1110,12 @@ final class FlightController {
     private static void boarding(AircraftBlockEntity be, Runtime rt, RouteNetwork net, @Nullable Mob pilot) {
         be.timer++;
         final Boarding.State state = pilot == null ? Boarding.State.NONE : Boarding.state(pilot);
+        if (state == Boarding.State.SEATED && pilot instanceof AbstractEntityCitizen citizen && sleepAboard(be, rt, citizen)) return;
+        if (be.pilotSleepingAboard()) {
+            be.note = "";
+            be.setChanged();
+            LOGGER.atLevel(STEPS).log("[Airline/flight] morning at {}: the pilot is awake.", be.at);
+        }
         if (state == Boarding.State.SEATED) {
             // Joined to a pier's connector: let go of it first, and wait until the connector is in.
             if (undocking(be, rt)) {
@@ -1144,6 +1157,34 @@ final class FlightController {
             // Another citizen on the pilot's seat (sent there by command) is waited for like any refusal; the status says why.
             if (result == Boarding.Result.SEAT_TAKEN && !SEAT_TAKEN_NOTE.equals(be.note)) note(be, SEAT_TAKEN_NOTE);
         }
+    }
+
+    /** The seat and boarding hold stay in use overnight; the sleep check is repeated once the pilot is seated again after a restart. */
+    private static boolean sleepAboard(AircraftBlockEntity be, Runtime rt, AbstractEntityCitizen pilot) {
+        if (be.at == null || be.at.equals(be.home)) return false;
+        final ICitizenData data = pilot.getCitizenData();
+        if (data == null) return false;
+        // CitizenAI.calculateNextState checks this time window before asking the sleep handler, which includes the walk home.
+        if (WorldUtil.isPastTime(CompatibilityUtils.getWorldFromCitizen(pilot), 10600)) return false;
+
+        final boolean sleeping = be.pilotSleepingAboard();
+        if (sleeping && rt.age % SLEEP_PARTICLE_INTERVAL != 0) {
+            be.timer = 0;
+            return true;
+        }
+        if (!pilot.getCitizenSleepHandler().shouldGoSleep()) return false;
+
+        be.timer = 0;
+        if (!sleeping) {
+            // (The note is a language key here, shown translated; the log gets it in words.)
+            be.note = AircraftBlockEntity.SLEEPING_ABOARD_NOTE;
+            be.setChanged();
+            LOGGER.atLevel(STEPS).log("[Airline/flight] the pilot sleeps on its seat at {} until the morning.", be.at);
+        }
+        data.getCitizenHappinessHandler().resetModifier(HappinessConstants.SLEPTTONIGHT);
+        // Like AbstractEntityAIGuard.sleepParticles, without changing the pilot's pose or seat.
+        new SleepingParticleMessage(pilot.getX(), pilot.getY() + 2.0, pilot.getZ()).sendToTrackingEntity(pilot);
+        return true;
     }
 
     private static final String SEAT_TAKEN_NOTE = "boarding: another citizen sits on the pilot's seat or walks to it; the pilot waits";
@@ -2279,7 +2320,7 @@ final class FlightController {
                 be.route = new ArrayList<>(way);
                 be.leg = 0;
                 be.timer = 0;
-                be.phase = Phase.BOARDING;      // the pilot sits already: this takes off at once
+                be.phase = Phase.BOARDING;      // the pilot sits already: check whether the aircraft can leave
                 note(be, "on to colony " + be.freightColony + " (a round: " + roundText(be) + ")");
                 be.setChanged();
                 return true;
@@ -2514,7 +2555,7 @@ final class FlightController {
             be.leg = 0;
             be.returning = true;
             be.timer = 0;
-            be.phase = Phase.BOARDING;      // the pilot sits already: this takes off at once
+            be.phase = Phase.BOARDING;      // the pilot sits already: check whether the aircraft can leave
             be.setChanged();
             return;
         }

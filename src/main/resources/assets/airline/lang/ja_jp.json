@@ -79,6 +79,7 @@
   "commands.airline.flight.none": "いまいる世界には、読み込まれている機体がありません。",
   "commands.airline.flight.line": "機体(%s)。母港 %s、現在地 %s。状態 %s。%s",
   "commands.airline.flight.note.not_boarded": "欠航: 飛行士が時間内に席に着けませんでした。",
+  "commands.airline.flight.note.sleeping_aboard": "飛行士は席で眠っています。朝になったら出発します。",
   "commands.airline.flight.note.not_left": "着陸した機体から飛行士が降りられません。機体は固定したまま待機しています。様子を見に来てください。",
   "commands.airline.flight.note.cancelled": "欠航: 航路が塞がれていて、ほかの道もありませんでした。機体は出発地に戻りました。",
   "commands.airline.flight.note.no_way_back": "機体は着陸した場所に留まります(帰りの経路がないか、飛行士がいません)。",

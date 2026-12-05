@@ -243,7 +243,7 @@ public final class AirlineCommand {
         if (all.isEmpty()) ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.none"), false);
         for (final AircraftBlockEntity aircraft : all) {
             final String where = aircraft.at == null ? "-" : at(aircraft.at), home = aircraft.home == null ? "-" : at(aircraft.home);
-            ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.line", aircraft.type, home, where, aircraft.phase.name(), aircraft.note), false);
+            ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.line", aircraft.type, home, where, aircraft.phase.name(), aircraft.noteText()), false);
         }
         return all.size();
     }
@@ -286,7 +286,7 @@ public final class AirlineCommand {
         for (final AircraftBlockEntity aircraft : Flights.aircraft(ctx.getSource().getLevel())) {
             final String from = aircraft.origin == null ? "-" : at(aircraft.origin), to = aircraft.destination == null ? "-" : at(aircraft.destination);
             final String goods = aircraft.manifest.isEmpty() && aircraft.returnManifest.isEmpty() ? "-" : aircraft.manifest + " / " + aircraft.returnManifest;
-            ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.status", aircraft.phase.name(), from, to, goods, aircraft.note), false);
+            ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.status", aircraft.phase.name(), from, to, goods, aircraft.noteText()), false);
             ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.status.fuel", Flights.fuelMinutes(aircraft)), false);
             // Where the goods are: what really lies in the hold (the lists above are what the flight was meant to carry).
             final Map<Item, Integer> hold = Flights.holdContents(aircraft);

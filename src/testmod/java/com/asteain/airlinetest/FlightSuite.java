@@ -279,6 +279,10 @@ final class FlightSuite {
         Script s = new Script();
         s.label = "flight: " + scene;
         ServerLevel level = server.overworld();
+        s.step("keep daylight fixed", () -> {
+            level.setDayTime(1000);
+            server.getGameRules().getRule(GameRules.RULE_DAYLIGHT).set(false, server);
+        });
         // What the colonies have reached is looked at now and then, as it is while players are in the game.
         s.monitor(() -> { if (level.getGameTime() % 100 == 0) com.asteain.airline.colony.Milestones.look(level); });
         // Scheduled flights: a day on every pad is far too long for a check. The cargo scene looks at the berth itself.
@@ -290,6 +294,7 @@ final class FlightSuite {
         com.asteain.airline.flight.Cargo.fetchingForChecks(scene.equals("fetch"));
         switch (scene) {
             case "trip" -> trip(s, level);
+            case "night" -> night(s, level);
             case "ceiling" -> ceiling(s, level);
             case "yard" -> yard(s, level);
             case "fuel" -> fuel(s, level);
@@ -1880,6 +1885,41 @@ final class FlightSuite {
             RouteNetwork.ceilingsForChecks(true);
             s.clearMonitors();
         });
+    }
+
+    private static void night(Script s, ServerLevel level) {
+        Field a = new Field(HUT_A);
+        addField(s, level, a, "A");
+        BlockPos padB = new BlockPos(80, Y - 1, -10);
+        s.step("night: order a round trip to pad B", () -> {
+            for (int cx = -2; cx <= 6; cx++) {
+                level.setChunkForced(cx, -1, true);
+                level.getChunk(cx, -1);
+            }
+            pad(level, padB, 0);
+            watch(s, a, "night");
+            Flights.Answer sent = Flights.send(level, a.pad, padB, true, a.pilot);
+            s.check(sent.ok(), sent.text().getString());
+        });
+        s.until("night: the pilot is called back to the seat at B", () -> {},
+                () -> padB.equals(a.aircraft.at) && a.aircraft.phase == Phase.BOARDING, 5000);
+        s.step("night: it gets dark before departure", () -> level.setDayTime(18000));
+        s.until("night: the pilot settles in the seat", () -> {}, () -> a.aircraft.pilotSleepingAboard(), 1500);
+        s.settle("night: wait longer than the boarding limit", 1600);
+        s.step("night: the aircraft and pilot are still at B", () -> {
+            double[] r = Flights.readings(a.aircraft);
+            s.soft("night / the aircraft stays fixed on pad B", padB.equals(a.aircraft.at) && r != null && r[4] > 0, at(r));
+            s.soft("night / the pilot sleeps sitting up", a.aircraft.pilotSleepingAboard()
+                    && Boarding.state(a.pilot) == Boarding.State.SEATED && a.pilot.isPassenger() && !a.pilot.isSleeping(),
+                    Boarding.state(a.pilot) + " | " + a.aircraft.note);
+        });
+        s.until("night: the pilot takes off in the morning", () -> level.setDayTime(25000),
+                () -> a.aircraft.phase == Phase.CLIMB, 400);
+        s.step("night: the pilot is awake", () -> s.soft("night / the sleeping note has cleared",
+                !AircraftBlockEntity.SLEEPING_ABOARD_NOTE.equals(a.aircraft.note), a.aircraft.note));
+        s.until("night: the aircraft returns to A", () -> {}, () -> a.pad.equals(a.aircraft.at) && a.aircraft.phase == Phase.PARKED, 5000);
+        s.step("night: the pilot gets off at home", () -> s.soft("night / the pilot is off the aircraft",
+                Boarding.state(a.pilot) == Boarding.State.NONE && !a.pilot.isPassenger(), String.valueOf(Boarding.state(a.pilot))));
     }
 
     private static void trip(Script s, ServerLevel level) {

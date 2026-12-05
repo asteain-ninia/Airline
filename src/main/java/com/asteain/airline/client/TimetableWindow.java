@@ -2,6 +2,7 @@ package com.asteain.airline.client;
 
 import com.asteain.airline.Airline;
 import com.asteain.airline.colony.TimetableModuleView;
+import com.asteain.airline.flight.AircraftBlockEntity;
 import com.asteain.airline.flight.Timetable;
 import com.ldtteam.blockui.controls.Text;
 import com.minecolonies.core.client.gui.AbstractModuleWindow;
@@ -64,6 +65,7 @@ public class TimetableWindow extends AbstractModuleWindow<TimetableModuleView> {
     private List<MutableComponent> departure(long now) {
         final TimetableModuleView v = moduleView;
         if (!v.standing) return List.of(Component.translatable(KEY + "departure.none"));
+        if (AircraftBlockEntity.SLEEPING_ABOARD_NOTE.equals(v.state)) return List.of(Component.translatable(v.state));
         final long left = v.leaves - now;
         final MutableComponent when;
         if (left > 0) when = Component.translatable(KEY + "departure.in", Timetable.clock(left));
