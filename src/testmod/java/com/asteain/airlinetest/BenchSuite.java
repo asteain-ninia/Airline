@@ -69,7 +69,7 @@ final class BenchSuite {
         REST_BEFORE_RIGHT, RIGHT, RIGHT_COAST, REST_BEFORE_LEFT, LEFT, LEFT_COAST,
         REST_BEFORE_SLOW, SLOW_AHEAD, REST_BEFORE_SLOW_TURN, SLOW_RIGHT, SLOW_RIGHT_COAST,
         RUN_UP_RIGHT, GENTLE_RIGHT, RUN_UP_LEFT, GENTLE_LEFT, RUN_UP_PUSH, GENTLE_PUSH,
-        REST_BEFORE_LEG, LEG, CORNER, QUARTER_TURN, PLACE,
+        REST_BEFORE_LEG, LEG, CORNER, QUARTER_TURN, PLACE, REST_BEFORE_DROP, DROP, DROP_BRAKE,
         DOCK_SETUP, DOCK_PULL, DOCK_HANG, DOCK_RELEASE, DOCK_AFTER
     }
 
@@ -93,6 +93,7 @@ final class BenchSuite {
         boolean flag;
         double topSpeed, sternSpeed, rateRight, rateLeft, coastTurnRight, coastTurnLeft, coastDistance, coastFrom, climbSeconds, brakeDistance, brakeFrom;
         double slowSpeed, slowTurnRate, cornerSeconds, turnSeconds, placeSeconds, gentleRate, gentleLead, heightScale = 1.0;
+        double dropRest;
         final List<double[]> series = new ArrayList<>();
         JsonObject current = new JsonObject(), ground = new JsonObject();
         // the docking trial (-PbenchMode=dock): the aircraft's own block entity, its connector, and the connector of the world
@@ -609,6 +610,65 @@ final class BenchSuite {
                     end(true);
                     return true;
                 }
+                case REST_BEFORE_DROP -> {  // up another 12 blocks first: a landing comes down from about 12 blocks over the pad, and the drop is to be measured that long
+                    trial.climbToward(target);
+                    final boolean steady = Math.abs(p.y - target) < 0.5 && Math.abs(trial.vel().y) < 0.35;
+                    held = steady ? held + 1 : 0;
+                    if (held < 20 && age < 2400) return false;
+                    // The height to leave room above is four blocks over the real pad, so that the braking can be measured in the air.
+                    dropRest = y0 + 4.0;
+                    if (held < 20 || !trial.shouldDrop(dropRest)) {
+                        note("DROP: the aircraft did not hold its height or had too little room to start dropping");
+                        end(true);
+                        return true;
+                    }
+                    go(Stage.DROP, null);
+                    put("lever", trial.startDrop());
+                }
+                case DROP -> {
+                    final double downSpeed = -trial.vel().y;
+                    peak = Math.max(peak, downSpeed);
+                    final boolean reached = !trial.shouldDrop(dropRest);
+                    if (!reached && age < 600) return false;
+                    final double seconds = age / 20.0, down = from.y - p.y;
+                    put("seconds", seconds);
+                    put("blocks", down);
+                    put("dropSpeed", down / seconds);
+                    put("peakDownSpeed", peak);
+                    put("downSpeedAtHandoff", downSpeed);
+                    put("remainingAtHandoff", p.y - dropRest);
+                    put("reachedHandoff", reached ? 1 : 0);
+                    if (!reached) note("DROP: the aircraft did not reach the handoff within 30 seconds");
+                    trial.endDrop(dropRest);
+                    go(Stage.DROP_BRAKE, "drop");
+                }
+                case DROP_BRAKE -> {  // keep the height of the handoff and measure how much lower the ship sinks
+                    final double downSpeed = -trial.vel().y;
+                    low = Math.min(low, p.y);
+                    // A small initial sinking speed can grow before the change of lever takes effect.
+                    final boolean steady = Math.abs(downSpeed) < 0.35 && (downSpeed <= 0 || age >= 100);
+                    held = steady ? held + 1 : 0;
+                    final boolean settled = held >= 20;
+                    final boolean nearFloor = p.y < y0 + 1.0;
+                    if (!settled && !nearFloor && age < 1200) return false;
+                    final double sank = Math.max(0, from.y - low);
+                    put("seconds", (settled ? age - 19 : age) / 20.0);
+                    put("sank", sank);
+                    put("lowestAboveGoal", low - dropRest);
+                    put("settled", settled && !nearFloor ? 1 : 0);
+                    final JsonObject drop = report.getAsJsonObject("drop");
+                    final double handoffSpeed = drop.get("downSpeedAtHandoff").getAsDouble();
+                    if (handoffSpeed > 0.1) put("secondsOfTravelAfterHandoff", sank / handoffSpeed);
+                    drop.add("brake", current);
+                    if (nearFloor || !settled) note("DROP: the aircraft came too near the pad or did not stop sinking within 60 seconds");
+                    if (low < dropRest) note("DROP: the aircraft sank below the trial's landing height after the handoff");
+                    final double measured = drop.get("dropSpeed").getAsDouble();
+                    if (settled && low >= dropRest && measured > 0.1 && drop.get("reachedHandoff").getAsInt() == 1) {
+                        report.getAsJsonObject("handling").addProperty("dropSpeed", measured);
+                    }
+                    end(true);
+                    return true;
+                }
                 case AHEAD -> {        // ahead from rest until the speed has settled
                     if (age % 20 == 0) series.add(new double[] {age, speed, attitude[0]});
                     peak = Math.max(peak, Math.abs(attitude[0]));
@@ -938,8 +998,7 @@ final class BenchSuite {
                         report.getAsJsonObject("handling").addProperty("pointSeconds", round(type.pointSeconds));
                         report.getAsJsonObject("handling").addProperty("alignSeconds", round(type.alignSeconds));
                     }
-                    end(true);
-                    return true;
+                    return finishFlyingTrials();
                 }
             }
             return false;
@@ -949,11 +1008,22 @@ final class BenchSuite {
         void afterRaw() {
             handling();
             if (mode.equals("raw")) {
-                end(true);
+                finishFlyingTrials();
                 return;
             }
             trial.drive(Drive.AHEAD);
             go(Stage.RUN_UP_RIGHT, null);
+        }
+
+        boolean finishFlyingTrials() {
+            if (type.dropDrop > 0 && report.has("handling")) {
+                trial.hover();
+                target = y0 + CLIMB + 12;
+                go(Stage.REST_BEFORE_DROP, null);
+                return false;
+            }
+            end(true);
+            return true;
         }
 
         /** The numbers the autopilot flies by, worked out from what was measured, set on the design and written down. */
@@ -1010,6 +1080,12 @@ final class BenchSuite {
             if (type.throttle != null) h.addProperty("throttleStep", type.throttleStep);
             h.addProperty("groundSeconds", round(type.groundSeconds));
             h.addProperty("climbSpeed", round(type.climbSpeed));
+            if (type.dropDrop > 0) {
+                h.addProperty("dropDrop", type.dropDrop);
+                h.addProperty("dropUntil", round(type.dropUntil));
+                h.addProperty("dropLeadSeconds", round(type.dropLeadSeconds));
+                h.addProperty("dropSpeed", round(type.dropSpeed));
+            }
             report.add("handling", h);
         }
 

@@ -1,10 +1,10 @@
-"""新しい小屋ブロック 3 つ(中型飛行場、大型飛行場、泊地の係船柱)の模型と絵を描く。Codex(GPT の Astra)の作(2026-10-15)。
+"""小屋ブロック 3 つ(中型飛行場、大型飛行場、泊地の係船柱)の模型と絵を描く。Codex の作。
 
     python tools/hut_art_painter.py src/main/resources
 
 で、src/main/resources/assets/airline/ の models/block/blockhut{mediumairfield,largeairfield,anchorage}.json と
-textures/block/hut_*.png を書き直す。依頼文と経緯は ColonyPatchServer/design/hut-art-2026-10-15/。
-重なりの確かめ: tools/find_overlaps.py、見えない面: tools/check_hidden.py --all(どちらも 0 だった)。
+textures/block/hut_*.png を書き直す。
+書き直したら、重なりを tools/find_overlaps.py で、見えない面を tools/check_hidden.py --all で確かめる(どちらも 0 件が正)。
 """
 from pathlib import Path
 import json

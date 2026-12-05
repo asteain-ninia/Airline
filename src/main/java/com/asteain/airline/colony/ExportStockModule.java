@@ -21,6 +21,7 @@ import com.minecolonies.api.util.WorldUtil;
 import com.minecolonies.core.colony.buildings.modules.MinimumStockModule;
 import com.minecolonies.core.colony.requestsystem.resolvers.core.AbstractWarehouseRequestResolver;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import org.apache.logging.log4j.util.TriConsumer;
@@ -32,6 +33,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 
 /**
@@ -94,7 +96,7 @@ public class ExportStockModule extends MinimumStockModule implements IBuildingEv
             if (rowFor(stackOf(open)) == null || !heldByWarehouse(requests, open.getId())) cancel(requests, open.getId());
 
         // Only for colonies this airfield can fly to: what is wanted where no line leads would only lie on the racks.
-        java.util.Set<WantLedger.Key> reachable = reachable(colony, ledger, self);
+        Set<WantLedger.Key> reachable = reachable(ledger);
 
         for (Map.Entry<ItemStorage, Integer> row : new ArrayList<>(minimumStock.entrySet())) {
             ItemStack item = row.getKey().getItemStack();
@@ -134,20 +136,19 @@ public class ExportStockModule extends MinimumStockModule implements IBuildingEv
         reachAllForChecks = all;
     }
 
-    /**
-     * The colonies (as the ledger knows them) whose airfield this airfield has a way to over the air network: the same
-     * test a flight makes before it goes (a route from this airfield's pad to a pad of theirs). Worked out once per look.
-     */
     /** For the checks: the colonies of the ledger this place counts as ones it can send goods to, now. */
-    public java.util.Set<WantLedger.Key> reachableForChecks() {
+    public Set<WantLedger.Key> reachableForChecks() {
         final IColony colony = building.getColony();
-        if (!(colony.getWorld() instanceof net.minecraft.server.level.ServerLevel level)) return java.util.Set.of();
-        return reachable(colony, WantLedger.get(level.getServer()), WantLedger.Key.of(colony));
+        if (!(colony.getWorld() instanceof ServerLevel level)) return Set.of();
+        return reachable(WantLedger.get(level.getServer()));
     }
 
-    private java.util.Set<WantLedger.Key> reachable(IColony colony, WantLedger ledger, WantLedger.Key self) {
-        java.util.Set<WantLedger.Key> out = new java.util.HashSet<>();
-        if (!(colony.getWorld() instanceof net.minecraft.server.level.ServerLevel level) || !(building instanceof BuildingAirfield home)) return out;
+    /** The colonies in the ledger that this airfield can collect goods for: a drawn route and a way to a suitable pad. */
+    Set<WantLedger.Key> reachable(WantLedger ledger) {
+        final IColony colony = building.getColony();
+        if (!(colony.getWorld() instanceof ServerLevel level) || !(building instanceof BuildingAirfield home)) return Set.of();
+        final WantLedger.Key self = WantLedger.Key.of(colony);
+        final Set<WantLedger.Key> out = new java.util.HashSet<>();
         com.asteain.airline.route.RouteNetwork net = com.asteain.airline.route.RouteNetwork.get(level);
         // For the class of the airfield's own aircraft (the largest it builds while it has none yet). (An anchorage has no
         // export list: it keeps no goods.)
@@ -175,12 +176,16 @@ public class ExportStockModule extends MinimumStockModule implements IBuildingEv
     }
 
     /**
-     * What this colony cannot get by itself: the requests that wait for the player and ask for one named item.
-     * (Requests for a tool class, food, a tag or a list of alternatives are left out: they do not name an item.)
+     * What this colony cannot get by itself: the requests that wait for the player or in the retry queue and ask for one
+     * named item. (Requests for a tool class, food, a tag or a list of alternatives are left out: they do not name an item.)
+     * The retry queue counts as well: MineColonies tries a request there three times, some eleven minutes apart, before
+     * it gives it to the player, and air freight that waited for that came half an hour late.
      */
     private Map<Item, Integer> unmetWants(IRequestManager requests) {
         Map<Item, Integer> wants = new LinkedHashMap<>();
-        for (IToken<?> token : new ArrayList<>(requests.getPlayerResolver().getAllAssignedRequests())) {
+        List<IToken<?>> unresolved = new ArrayList<>(requests.getPlayerResolver().getAllAssignedRequests());
+        unresolved.addAll(requests.getRetryingRequestResolver().getAllAssignedRequests());
+        for (IToken<?> token : unresolved) {
             IRequest<?> request = requestOrNull(requests, token);
             if (request == null || !(request.getRequest() instanceof Stack stack) || stack.getStack().isEmpty()) continue;
             if (request.getRequester().getId().equals(building.getRequester().getId())) continue; // the airfield's own

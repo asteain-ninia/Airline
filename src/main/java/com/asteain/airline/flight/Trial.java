@@ -90,6 +90,18 @@ public final class Trial {
         return rt.pilot.altTarget;
     }
 
+    public boolean shouldDrop(double y) {
+        return rt.pilot.shouldDrop(y);
+    }
+
+    public int startDrop() {
+        return rt.pilot.startDrop();
+    }
+
+    public void endDrop(double lowest) {
+        rt.pilot.endDrop(lowest);
+    }
+
     /** Only the height is kept; the drives are left to {@link #drive}. */
     public void hover() {
         rt.pilot.hover();

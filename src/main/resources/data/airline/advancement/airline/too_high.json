@@ -1,0 +1,27 @@
+{
+  "parent": "airline:airline/route",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "display": {
+    "title": {
+      "translate": "advancements.airline.too_high.title"
+    },
+    "description": {
+      "translate": "advancements.airline.too_high.description"
+    },
+    "icon": {
+      "count": 1,
+      "id": "minecraft:feather"
+    },
+    "frame": "task",
+    "hidden": true
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ]
+}

@@ -16,6 +16,10 @@ import com.minecolonies.api.colony.ICivilianData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
+import com.minecolonies.api.util.CompatibilityUtils;
+import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.api.util.constant.HappinessConstants;
+import com.minecolonies.core.network.messages.client.SleepingParticleMessage;
 import com.mojang.logging.LogUtils;
 import dev.ryanhcode.sable.api.SubLevelAssemblyHelper;
 import dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle;
@@ -109,9 +113,11 @@ final class FlightController {
      */
     /** Seated and waiting for the air to be free, an aircraft looks again this often (ticks). */
     private static final int AIR_LOOK = 40;
+    /** The interval used by the guard AI to send its sleeping particle. */
+    private static final int SLEEP_PARTICLE_INTERVAL = 30;
     /**
      * Climbing to a line, an aircraft that has not come {@link #CLIMB_GAIN} blocks higher in this many ticks while the line
-     * is still more than a block above it cannot climb to it (the line is above where its burners can carry it).
+     * is still more than {@link Autopilot#SHORT_OF} above it cannot climb to it (the line is above where its burners can carry it).
      * Filling the balloon at full lever takes 20 to 30 seconds; so does the last of a climb near the ceiling.
      */
     private static final int CLIMB_STUCK_TICKS = 900;
@@ -133,6 +139,14 @@ final class FlightController {
         /** Placing over a pad: the heading at a right angle to the pad's that is gone across in, how far to the right of the middle the centre of mass is put then, and how often that was done again. */
         double acrossHeading, acrossAim;
         int alignRounds;
+        /** The first look at the descent, and whether the steady drop has given way to the slow descent. */
+        boolean dropPending;
+        /** Ticks of the drop so far without the ship going down at all (a lever that still holds it: the slow descent takes over). */
+        int dropStill;
+        double dropLowest;
+        /** The phase last seen by fly() and the age it began at: each phase's length goes to the log (a return took twice as long as the way out, and the log could not say where). */
+        Phase seenPhase;
+        int seenSince;
         Vec3 from = Vec3.ZERO, to = Vec3.ZERO;
         double heading;
         Phase resume = Phase.RETREAT;
@@ -244,7 +258,8 @@ final class FlightController {
                 final Craft c = rt.craft;
                 safely(c::drivesOff);
                 safely(() -> c.lock(true));
-                if (be.flying()) {
+                // (In distress it is in the air as well, fixed where its fuel ran out: never on a pad.)
+                if (be.flying() || be.phase == Phase.DISTRESS) {
                     LOGGER.error("[Airline/flight] the aircraft's controller failed in the air; the aircraft is stopped, fixed where it is, and gives its ticket back.", e);
                     safely(() -> c.ticket(false));
                     safely(() -> uncover(level, be));
@@ -270,7 +285,7 @@ final class FlightController {
     private static void faultOnPad(ServerLevel level, AircraftBlockEntity be, Runtime rt) {
         // The record of where it stands is what lets it be used again.
         if (be.at == null) be.at = be.origin != null ? be.origin : be.home;
-        final boolean beforeLeaving = be.at != null && be.at.equals(be.home) && !be.returning;
+        final boolean beforeLeaving = beforeLeaving(be);
         if (be.cargo) {
             if (beforeLeaving) {
                 be.cancelled = true;
@@ -298,6 +313,7 @@ final class FlightController {
      */
     private static void uncover(ServerLevel level, AircraftBlockEntity be) {
         if (!be.cargo) return;
+        firstStopAgain(be);
         final WantLedger ledger = WantLedger.get(level.getServer());
         final WantLedger.Key there = key(level, be.freightColony), home = key(level, be.homeColony);
         int left = 0;
@@ -323,6 +339,21 @@ final class FlightController {
         be.setChanged();
     }
 
+    /** At home, and not back from a flight: the flight has not left yet. */
+    private static boolean beforeLeaving(AircraftBlockEntity be) {
+        return be.at != null && be.at.equals(be.home) && !be.returning;
+    }
+
+    /**
+     * Before a round has left, its loading looks at its colonies in turn ({@link #load}), and any of them may be the one at
+     * {@link AircraftBlockEntity#stopAt}. A flight that ends there (called off, failed, its block gone) settles from the
+     * first colony on, so that none of them still counts goods as on their way. (Once it has left, the colonies before the
+     * one at stopAt were called at and are settled already.)
+     */
+    private static void firstStopAgain(AircraftBlockEntity be) {
+        if (!be.stops.isEmpty() && be.stopAt != 0 && beforeLeaving(be)) be.select(0);
+    }
+
     private static void safely(Runnable step) {
         try {
             step.run();
@@ -343,6 +374,8 @@ final class FlightController {
     /** 1-3: the aircraft's own block is gone while the ship still exists. */
     static void abandon(ServerLevel level, BlockPos pos, @Nullable AircraftBlockEntity be) {
         final ServerSubLevel ship = Craft.shipAt(level, pos);
+        // What the pilot carries for it is laid down at the pilot's feet (nothing would ever take it from its hands again).
+        if (be != null && be.carryCount > 0) safely(() -> Handling.layDown(level, be));
         // Nothing will run this aircraft any more, so nothing would ever let its pilot go: done here, whether the ship is
         // still there or gone as well.
         if (be != null) safely(() -> letPilotGo(level, be));
@@ -382,7 +415,7 @@ final class FlightController {
      * Whether an aircraft other than {@code self} has this pilot on its way (flying, loading, unloading, going home), the
      * same way {@link Cargo#freePilot} counts it.
      */
-    private static boolean onItsWay(ServerLevel level, Mob pilot, @Nullable AircraftBlockEntity self) {
+    static boolean onItsWay(ServerLevel level, Mob pilot, @Nullable AircraftBlockEntity self) {
         int colony = 0, citizen = 0;
         if (pilot instanceof AbstractEntityCitizen entity && entity.getCitizenData() != null) {
             colony = entity.getCitizenData().getColony().getID();
@@ -446,6 +479,7 @@ final class FlightController {
         be.phase = Phase.RETREAT;
         resume(be, rt, net);
         tellColony(c.level, be, "flight.note.rescued");
+        reached(c.level, be, "rescue");
     }
 
     /** Whether fuel is to be carried now: the pilot has some in its hands, or (with empty hands) the tank is not well filled. */
@@ -462,6 +496,12 @@ final class FlightController {
     }
 
     /** Tells the managers of the aircraft's home colony (and the log, and the status command). */
+    /** The colony this aircraft is at home in has reached something (see {@link com.asteain.airline.colony.Milestones}). */
+    private static void reached(ServerLevel level, AircraftBlockEntity be, String key) {
+        final BuildingAirfield home = Cargo.airfieldAt(level, be.home);
+        if (home != null) com.asteain.airline.colony.Milestones.reached(level, home.getColony().getID(), key);
+    }
+
     static void tellColony(ServerLevel level, AircraftBlockEntity be, String key, Object... args) {
         final Component text = Component.translatable("commands." + Airline.MOD_ID + "." + key, args);
         be.note = text.getString();
@@ -518,6 +558,8 @@ final class FlightController {
 
     /** How long the ship's connector is given to join the pier's (ticks); then the aircraft is fixed where it is, as without one. */
     private static final int DOCK_TICKS = 200;
+    /** A drop that has not taken the ship down for this long (the hot air is slow to go after a long climb) gives way to the slow descent. */
+    private static final int DROP_STILL_TICKS = 200;
     /** How long it waits for its connectors to come in before it leaves all the same (ticks). */
     private static final int UNDOCK_TICKS = 100;
 
@@ -724,6 +766,12 @@ final class FlightController {
         final Autopilot ap = rt.pilot;
         final RouteNetwork net = RouteNetwork.get(level);
         rt.age++;
+        // How long each step of a flight took, on the ground as well (seen once a step has ended).
+        if (be.phase != rt.seenPhase) {
+            if (rt.seenPhase != null) LOGGER.atLevel(STEPS).log("[Airline/flight] {} took {} s; now {}.", rt.seenPhase, String.format("%.1f", (rt.age - rt.seenSince) / 20.0), be.phase);
+            rt.seenPhase = be.phase;
+            rt.seenSince = rt.age;
+        }
         // Every engine is set going again as a source of rotation once the ship has been loaded (and once more a moment
         // later, when its land is surely there). An engine that was saved while it burnt is read back burning, but not as
         // a source in the turning network: it burnt and nothing turned (seen with koeda after a restart in the air).
@@ -758,7 +806,8 @@ final class FlightController {
                 if (be.homeward && be.at != null && !be.at.equals(be.home)) goHome(level, be, rt, net);
                 else if (be.newlyBuilt && rt.age % 100 == 25) relocate(level, be, rt, net);
                 else if (rt.age % MAINTAIN_EVERY == 150) Shipyard.maintain(level, be, c);
-                else if (rt.age % 100 == 50 && be.lacks.isEmpty() && be.carryCount == 0) dispatch(level, be, rt, net);
+                // (Not before it has been looked over since it was loaded: until then nobody knows what it lacks.)
+                else if (rt.age % 100 == 50 && be.lacksKnown && be.lacks.isEmpty() && be.carryCount == 0) dispatch(level, be, rt, net);
                 // The tank is filled from the racks of the airfield it stands at, whenever it is not well filled.
                 if (be.phase == Phase.PARKED && rt.age % 5 == 2 && be.at != null && fuelling(be)) Handling.move(level, be, rt, Handling.Flow.FUEL);
             }
@@ -822,6 +871,21 @@ final class FlightController {
         if (citizen == null || citizen.getEntity().isEmpty() || !citizen.getEntity().get().isAlive()) return null;
         be.pilot = citizen.getEntity().get().getUUID();
         return citizen.getEntity().get();
+    }
+
+    /**
+     * Whether the aircraft's pilot is gone for good: its colony (loaded) no longer has the citizen (it died), or no pilot
+     * was ever written down. Not for a pilot whose entity is only not there right now: its colony still knows it.
+     */
+    static boolean pilotGone(ServerLevel level, AircraftBlockEntity be) {
+        if (be.pilotColony <= 0) return be.pilot == null;
+        final IColony colony = IColonyManager.getInstance().getColonyByDimension(be.pilotColony, level.dimension());
+        return colony != null && colony.getCitizenManager().getCivilian(be.pilotCitizen) == null;
+    }
+
+    /** Away from home with its pilot gone for good: it can never fly home, and the clear command may take it away. */
+    static boolean leftWithoutPilot(ServerLevel level, AircraftBlockEntity be) {
+        return be.phase == Phase.PARKED && be.homeward && be.at != null && !be.at.equals(be.home) && pilotGone(level, be);
     }
 
     // ---- pads ---------------------------------------------------------------------------------------------
@@ -952,7 +1016,9 @@ final class FlightController {
                 final double next = legHeight(net, be.route, i);
                 if (Math.abs(next - at.y) > 1.5) {
                     final Vec3 shifted = new Vec3(at.x, next, at.z);
-                    plan.then(shifted, Math.round(Math.abs(next - at.y) / Math.max(0.1, next > at.y ? c.type.climbSpeed : c.type.fastDescentRate) * 20.0));
+                    // Between lines the height target is moved the whole way; the fixed lever is used on landing.
+                    final double rate = next > at.y ? c.type.climbSpeed : c.type.fastDescentRate;
+                    plan.then(shifted, Math.round(Math.abs(next - at.y) / Math.max(0.1, rate) * 20.0));
                     at = shifted;
                 }
             }
@@ -961,10 +1027,26 @@ final class FlightController {
             // Placed over the pad (beside the pier at an anchorage), then down onto it.
             final BlockPos spot = berthBlock(c.level, net, be.destination, c.type);
             final Vec3 over = new Vec3(spot.getX() + 0.5, at.y, spot.getZ() + 0.5);
-            if (be.phase != Phase.DESCEND) plan.then(over, Math.round(c.type.alignSeconds * 20.0));
+            final boolean descending = be.phase == Phase.DESCEND;
+            if (!descending) plan.then(over, Math.round(c.type.alignSeconds * 20.0));
             final double rest = be.destination.getY() + 1 + be.restOffset;
-            final double down = Math.max(0, at.y - rest), slowly = Math.min(down, c.type.slowDescentWithin);
-            plan.then(new Vec3(over.x, rest, over.z), Math.round(((down - slowly) / c.type.fastDescentRate + slowly / c.type.descentRate) * 20.0) + 60);
+            final double down = Math.max(0, at.y - rest);
+            // Dropped only onto a pad (at an anchorage it is let down slowly to the pier's height).
+            final boolean drop = rt.pilot.dropping()
+                    || (c.type.dropDrop > 0 && !airborne(net, be.destination) && (!descending || rt.dropPending) && down > c.type.dropUntil);
+            final double seconds;
+            if (drop) {
+                // Dropped to where the hot air is let back, sinking on to the drop's last height while it comes, then the
+                // last blocks lowered as without a drop.
+                final double speed = Math.max(0.1, c.type.dropSpeed), last = Math.min(down, c.type.dropUntil);
+                final double dropped = Math.max(0, down - last - speed * c.type.dropLeadSeconds);
+                final double slowly = Math.min(last, c.type.slowDescentWithin);
+                seconds = dropped / speed + (down > last ? c.type.dropLeadSeconds : 0) + (last - slowly) / c.type.fastDescentRate + slowly / c.type.descentRate;
+            } else {
+                final double slowly = Math.min(down, c.type.slowDescentWithin);
+                seconds = (down - slowly) / c.type.fastDescentRate + slowly / c.type.descentRate;
+            }
+            plan.then(new Vec3(over.x, rest, over.z), Math.round(seconds * 20.0) + 60);
         }
         return plan.build(c.id(), c.level.dimension().location().toString(), now);
     }
@@ -1019,7 +1101,8 @@ final class FlightController {
             if (to != null) arrives = Math.max(now, leaves) + flightTicks(net, net.route(be.at, to, shipClass(be)), c.type);
         }
         // Whole seconds: the line is only written again when something changed that somebody could read.
-        table.put(new Timetable.Entry(c.id(), level.dimension().location().toString(), be.home, be.flying() ? null : be.at, to, leaves, arrives / 20 * 20, be.phase.name()));
+        final String state = be.pilotSleepingAboard() ? AircraftBlockEntity.SLEEPING_ABOARD_NOTE : be.phase.name();
+        table.put(new Timetable.Entry(c.id(), level.dimension().location().toString(), be.home, be.flying() ? null : be.at, to, leaves, arrives / 20 * 20, state));
     }
 
     // ---- on the ground ------------------------------------------------------------------------------------
@@ -1027,6 +1110,12 @@ final class FlightController {
     private static void boarding(AircraftBlockEntity be, Runtime rt, RouteNetwork net, @Nullable Mob pilot) {
         be.timer++;
         final Boarding.State state = pilot == null ? Boarding.State.NONE : Boarding.state(pilot);
+        if (state == Boarding.State.SEATED && pilot instanceof AbstractEntityCitizen citizen && sleepAboard(be, rt, citizen)) return;
+        if (be.pilotSleepingAboard()) {
+            be.note = "";
+            be.setChanged();
+            LOGGER.atLevel(STEPS).log("[Airline/flight] morning at {}: the pilot is awake.", be.at);
+        }
         if (state == Boarding.State.SEATED) {
             // Joined to a pier's connector: let go of it first, and wait until the connector is in.
             if (undocking(be, rt)) {
@@ -1070,6 +1159,34 @@ final class FlightController {
         }
     }
 
+    /** The seat and boarding hold stay in use overnight; the sleep check is repeated once the pilot is seated again after a restart. */
+    private static boolean sleepAboard(AircraftBlockEntity be, Runtime rt, AbstractEntityCitizen pilot) {
+        if (be.at == null || be.at.equals(be.home)) return false;
+        final ICitizenData data = pilot.getCitizenData();
+        if (data == null) return false;
+        // CitizenAI.calculateNextState checks this time window before asking the sleep handler, which includes the walk home.
+        if (WorldUtil.isPastTime(CompatibilityUtils.getWorldFromCitizen(pilot), 10600)) return false;
+
+        final boolean sleeping = be.pilotSleepingAboard();
+        if (sleeping && rt.age % SLEEP_PARTICLE_INTERVAL != 0) {
+            be.timer = 0;
+            return true;
+        }
+        if (!pilot.getCitizenSleepHandler().shouldGoSleep()) return false;
+
+        be.timer = 0;
+        if (!sleeping) {
+            // (The note is a language key here, shown translated; the log gets it in words.)
+            be.note = AircraftBlockEntity.SLEEPING_ABOARD_NOTE;
+            be.setChanged();
+            LOGGER.atLevel(STEPS).log("[Airline/flight] the pilot sleeps on its seat at {} until the morning.", be.at);
+        }
+        data.getCitizenHappinessHandler().resetModifier(HappinessConstants.SLEPTTONIGHT);
+        // Like AbstractEntityAIGuard.sleepParticles, without changing the pilot's pose or seat.
+        new SleepingParticleMessage(pilot.getX(), pilot.getY() + 2.0, pilot.getZ()).sendToTrackingEntity(pilot);
+        return true;
+    }
+
     private static final String SEAT_TAKEN_NOTE = "boarding: another citizen sits on the pilot's seat or walks to it; the pilot waits";
 
     /**
@@ -1094,6 +1211,16 @@ final class FlightController {
         if (rt.age % 5 == 0 && rt.homeTries < HOME_TRIES) Handling.rest(level, be, rt);
         if (rt.age % HOME_LOOK != 0) return;
         final Mob pilot = pilot(level, be);
+        if (pilot == null && pilotGone(level, be)) {
+            // Nobody will ever fly it home: said once, the surroundings are let go, and it waits for the clear command.
+            if (rt.homeTries < HOME_TRIES) {
+                rt.homeTries = HOME_TRIES;
+                Handling.release(rt);
+                rt.craft.ticket(false);
+                tell(be, "flight.note.pilot_gone_away", be.at.getX(), be.at.getY(), be.at.getZ());
+            }
+            return;
+        }
         // (Its home is kept for it; somebody can only stand there who was made there by command.)
         final List<BlockPos> back = be.home == null || !free(level, be.home, rt.craft.id()) ? List.of() : net.route(be.at, be.home, shipClass(be));
         if (pilot == null || back.size() < 2 || berthMissing(level, net, be.home)) {
@@ -1162,7 +1289,7 @@ final class FlightController {
         for (final com.minecolonies.api.colony.buildings.IBuilding building : airfield.getColony().getServerBuildingManager().getBuildings().values()) {
             if (!(building instanceof BuildingAirfield anchorage) || anchorage.facility() != com.asteain.airline.route.Facility.ANCHORAGE || anchorage.getBuildingLevel() < 1) continue;
             final BlockPos pad = anchorage.pad();
-            if (pad == null || !berthsAt(net, pad, cls) || !free(level, pad, ship) || net.route(be.home, pad, cls).size() < 2) continue;
+            if (!berthsAt(net, pad, cls) || !free(level, pad, ship) || net.route(be.home, pad, cls).size() < 2) continue;
             if (pad.distSqr(be.home) < nearest) {
                 nearest = pad.distSqr(be.home);
                 best = pad;
@@ -1181,7 +1308,7 @@ final class FlightController {
         final String say = "message." + Airline.MOD_ID + ".fleet.";
         final BlockPos pad = airfield.pad();
         for (final AircraftBlockEntity be : loaded(level)) {
-            if (pad == null || !pad.equals(be.home)) continue;
+            if (!pad.equals(be.home)) continue;
             if (!com.asteain.airline.route.Facility.ANCHORAGE.berths(shipClass(be))) return said(player, say + "no_class");
             if (be.phase != Phase.PARKED || !pad.equals(be.at) || be.cargo || be.homeward || be.modifying) return said(player, say + "busy");
             final Runtime rt = runtime(be);
@@ -1201,9 +1328,10 @@ final class FlightController {
     static String toAirfield(ServerLevel level, BuildingAirfield airfield, @Nullable net.minecraft.server.level.ServerPlayer player) {
         final String say = "message." + Airline.MOD_ID + ".fleet.";
         final BlockPos pad = airfield.pad();
-        if (pad == null || !airfield.facility().airfield()) return said(player, say + "none_away");
+        if (!airfield.facility().airfield()) return said(player, say + "none_away");
+        final String dimension = level.dimension().location().toString();
         for (final AircraftBlockEntity be : loaded(level)) if (pad.equals(be.home)) return said(player, say + "pad_taken");
-        for (final Timetable.Entry entry : Timetable.get(level.getServer()).entries()) if (pad.equals(entry.home())) return said(player, say + "pad_taken");
+        for (final Timetable.Entry entry : Timetable.get(level.getServer()).entries()) if (entry.dimension().equals(dimension) && pad.equals(entry.home())) return said(player, say + "pad_taken");
         final RouteNetwork net = RouteNetwork.get(level);
         for (final AircraftBlockEntity be : loaded(level)) {
             if (be.home == null || be.phase != Phase.PARKED || !be.home.equals(be.at) || be.cargo || be.homeward || be.modifying) continue;
@@ -1223,7 +1351,7 @@ final class FlightController {
     static boolean[] fleetMoves(ServerLevel level, BuildingAirfield airfield) {
         final BlockPos pad = airfield.pad();
         final boolean[] can = new boolean[2];
-        if (pad == null || !airfield.facility().airfield()) return can;
+        if (!airfield.facility().airfield()) return can;
         boolean padTaken = false;
         final RouteNetwork net = RouteNetwork.get(level);
         for (final AircraftBlockEntity be : loaded(level)) {
@@ -1233,7 +1361,8 @@ final class FlightController {
             can[0] = be.phase == Phase.PARKED && pad.equals(be.at) && !be.cargo && !be.homeward && !be.modifying
                     && freeAnchorage(level, net, be, rt == null ? null : rt.craft.id()) != null;
         }
-        for (final Timetable.Entry entry : Timetable.get(level.getServer()).entries()) padTaken |= pad.equals(entry.home());
+        final String dimension = level.dimension().location().toString();
+        for (final Timetable.Entry entry : Timetable.get(level.getServer()).entries()) padTaken |= entry.dimension().equals(dimension) && pad.equals(entry.home());
         if (!padTaken) {
             for (final AircraftBlockEntity be : loaded(level)) {
                 if (be.home == null || be.phase != Phase.PARKED || !be.home.equals(be.at) || be.cargo || be.homeward) continue;
@@ -1402,7 +1531,7 @@ final class FlightController {
         final Craft c = rt.craft;
         c.ticket(true);
         final Autopilot ap = rt.pilot;
-        ap.altTarget = c.pos().y;
+        ap.stopDropping();
         if (be.route.isEmpty() || be.destination == null) {
             be.route = new ArrayList<>(List.of(be.destination == null ? BlockPos.containing(c.pos()) : be.destination));
             be.leg = 0;
@@ -1446,7 +1575,7 @@ final class FlightController {
                 ap.climbToward(line);
                 ap.tick();
                 if (ap.atHeight(line)) startLeg(be, rt, net);
-                else if (stalled(rt, line)) tooHigh(be, rt, net, line);
+                else if (stalled(rt, line)) cannotClimb(level, be, rt, net, line);
             }
             case ALTITUDE -> {
                 // Over a point, up or down to the height of the line ahead (set by startLeg); down as slowly as onto a pad.
@@ -1479,7 +1608,7 @@ final class FlightController {
                 else ap.altTarget = Math.max(line, ap.altTarget - c.type.fastDescentRate / 20.0);
                 ap.tick();
                 if (ap.atHeight(line)) cruise(be, rt);
-                else if (stalled(rt, line)) tooHigh(be, rt, net, line);
+                else if (stalled(rt, line)) cannotClimb(level, be, rt, net, line);
             }
             case CRUISE -> {
                 // The height follows the line from one passing point to the next.
@@ -1553,15 +1682,20 @@ final class FlightController {
                 }
             }
             case ALIGN -> {
-                // Over the pad: first across the pad's heading, then along it, the ship is placed over the middle of the pad;
-                // a pilot cannot walk off a ship that rests half a block off the world's block grid.
                 ap.tick();
                 if (ap.placed || ++be.timer > 900) {
                     final Vec3 middle = Vec3.atBottomCenterOf(berthBlock(c.level, net, be.destination, c.type).below());
-                    final boolean forced = redoAcrossNext && rt.placeStep == 1 && ap.placed && !airborne(net, be.destination);
+                    if (rt.placeStep == 0) {
+                        // Not placed in time: it stays over the pad longer than planned, and the others are told.
+                        if (!ap.placed) replan(be, rt, 0);
+                        placeAlong(be, rt, middle);
+                        break;
+                    }
+                    final boolean onPad = !airborne(net, be.destination);
+                    final boolean forced = redoAcrossNext && ap.placed && onPad;
                     if (forced) redoAcrossNext = false;
                     final double off = forced ? 0.5 : across(c, rt.heading, middle);
-                    if (rt.placeStep == 1 && ap.placed && Math.abs(off) > ap.placeWithin && rt.alignRounds < 2 && !airborne(net, be.destination)) {
+                    if (ap.placed && Math.abs(off) > ap.placeWithin && rt.alignRounds < 2 && onPad) {
                         acrossRedone++;
                         // Turning from across onto the pad's heading carries a ship sideways (koeda: 0.3 to 0.4 of a
                         // block at full turning speed, up to 0.2 with the slow turn), and going along the heading cannot take it
@@ -1577,14 +1711,12 @@ final class FlightController {
                         // It stays over the pad longer than planned: the others are told (one seated on its pad waits for it,
                         // instead of leaving by the old plan and stopping in the air: c139 traffic).
                         replan(be, rt, 0);
-                    } else if (rt.placeStep++ == 0) {
-                        // Along the pad's heading it is the aircraft's own block (the middle of the hull's floor) that is put
-                        // over the middle of the pad, not the centre of mass: a design whose centre of mass lies ahead of
-                        // its lift hangs with its nose down, its floor behind its centre of mass, and came down a third of
-                        // a block astern of the middle; a pilot cannot step off a ship that lies that far into the next block.
-                        ap.placeAt(rt.heading, middle.x, middle.z, true);
-                        be.timer = 0;
                     } else {
+                        // Read before placeAt below, which starts a new placing and clears it.
+                        final boolean inPlace = ap.placed;
+                        if (onPad && ap.placed && Math.abs(off) <= ap.placeWithin) {
+                            LOGGER.atLevel(STEPS).log("[Airline/flight] the aircraft is within {} blocks across the middle of the pad: no further placing across.", ap.placeWithin);
+                        }
                         // Down onto the pad with the aircraft's own block kept over the middle of the pad: left to itself
                         // for the half minute of the descent a ship drifts (a third of a block was measured).
                         ap.placeAt(rt.heading, middle.x, middle.z, true);
@@ -1592,6 +1724,11 @@ final class FlightController {
                         // heavy stratus drifted a block off the pier during its long descent and did not dock).
                         ap.placeWithin = c.type.placeWithin;
                         be.phase = Phase.DESCEND;
+                        // Dropped only onto a pad, and only when it is in place: at an anchorage the aircraft settles at the
+                        // pier's height and is held there, and one that was not placed in time is let down slowly.
+                        rt.dropPending = c.type.dropDrop > 0 && onPad && inPlace;
+                        // The plan counted on a drop onto a pad: told at once when there is none (else at the drop's start).
+                        if (!rt.dropPending) replan(be, rt, 0);
                         rt.still = 0;
                     }
                 }
@@ -1601,11 +1738,41 @@ final class FlightController {
                 // At an anchorage there is no floor to come down onto: the aircraft is brought to rest at the pier's height
                 // and held there (and fixed, as on a pad), the controller kept on.
                 final boolean held = airborne(net, be.destination);
-                // Fast while high, the last blocks slowly.
-                final double rate = ap.altTarget - rest > c.type.slowDescentWithin ? c.type.fastDescentRate : c.type.descentRate;
-                ap.altTarget = Math.max(held ? rest : rest - 0.4, ap.altTarget - rate / 20.0);
+                // Settling at the pier's height and joining the pier take longer than any estimate (80 s measured against 35 s
+                // planned for stratus): the plan is made again from where it is until it has docked, so the others keep away.
+                if (held && rt.age % 40 == 0) replan(be, rt, 0);
+                if (rt.dropPending) {
+                    rt.dropPending = false;
+                    if (ap.shouldDrop(rest)) {
+                        final int lever = ap.startDrop();
+                        rt.dropStill = 0;
+                        rt.dropLowest = c.pos().y;
+                        LOGGER.atLevel(STEPS).log("[Airline/flight] dropping toward {} with the burner lever at {}.", be.destination, lever);
+                    }
+                    replan(be, rt, 0);
+                }
+                if (ap.dropping()) {
+                    // Given up when it has not come half a block lower for a while (by its height, not by a moment's speed).
+                    if (c.pos().y < rt.dropLowest - 0.5) {
+                        rt.dropLowest = c.pos().y;
+                        rt.dropStill = 0;
+                    } else {
+                        rt.dropStill++;
+                    }
+                    if (!ap.shouldDrop(rest) || rt.dropStill > DROP_STILL_TICKS) {
+                        ap.endDrop(held ? rest : rest - 0.4);
+                        LOGGER.atLevel(STEPS).log("[Airline/flight] slow descent toward {} begins {} blocks above rest at {} blocks per second down.",
+                                be.destination, c.pos().y - rest, -c.vel().y);
+                        replan(be, rt, 0);
+                    }
+                } else {
+                    // Fast while high, the last blocks slowly (after a drop as well: it hands over near the bottom).
+                    final double rate = ap.altTarget - rest > c.type.slowDescentWithin ? c.type.fastDescentRate : c.type.descentRate;
+                    ap.altTarget = Math.max(held ? rest : rest - 0.4, ap.altTarget - rate / 20.0);
+                }
                 // Over a floor's connector: the bottom connector is let out on the way down, and the two pull each other
-                // into place (the connectors are what lines the aircraft up on the pad).
+                // into place (the connectors are what lines the aircraft up on the pad). Wait for the slow descent to
+                // drive the target down; while the burner lever is held down the target only follows the ship.
                 // Out over the floor's connector, but it does not come down to rest (its head sits on the edge of the pit):
                 // taken in again after a while, and down onto the floor.
                 if (!held && rt.floorDock == 1 && ap.altTarget <= rest - 0.39 && c.pos().y >= rest + 0.12 && ++rt.floorDockTicks > DOCK_TICKS) {
@@ -1615,7 +1782,8 @@ final class FlightController {
                     note(be, "the connectors did not join; down onto the floor");
                     rt.floorDock = -2;
                 }
-                if (!held && rt.floorDock == 0 && ap.altTarget - rest < FLOOR_DOCK_FROM) {
+                // By the height it is at as well as by the target: after a drop the target is put below the ship, which is still high.
+                if (!held && !ap.dropping() && rt.floorDock == 0 && Math.max(ap.altTarget, c.pos().y) - rest < FLOOR_DOCK_FROM) {
                     final AircraftType.Dock bottom = floorDock(c.level, net, be.destination, c.type);
                     if (bottom != null) {
                         c.dockLever(bottom.lever(), 15);
@@ -1714,6 +1882,9 @@ final class FlightController {
 
     private static void retreat(AircraftBlockEntity be, Runtime rt) {
         final Vec3 here = rt.craft.pos();
+        // The line looked along on the way back (see ahead): from here to the point behind. (Not saved: after a restart the
+        // end it had been flying to is not known.)
+        rt.to = new Vec3(here.x, rt.from.y, here.z);
         rt.pilot.leg(here.x, here.z, rt.from.x, rt.from.z);
         be.phase = Phase.RETREAT;
         be.setChanged();
@@ -1731,17 +1902,48 @@ final class FlightController {
     }
 
     /**
-     * Whether the aircraft cannot climb to {@code line}: still more than a block below it, it has not come
-     * {@link #CLIMB_GAIN} higher for {@link #CLIMB_STUCK_TICKS} ticks. Close to the line (or above it) the count starts again.
+     * Whether the aircraft cannot climb to {@code line}: still further below it than counts as at its height
+     * ({@link Autopilot#SHORT_OF}), it has not come {@link #CLIMB_GAIN} higher for {@link #CLIMB_STUCK_TICKS} ticks. Close
+     * to the line (or above it) the count starts again.
      */
     private static boolean stalled(Runtime rt, double line) {
         final double y = rt.craft.pos().y;
-        if (line - y <= 1.0 || y > rt.climbBest + CLIMB_GAIN) {
-            rt.climbBest = line - y <= 1.0 ? Double.NEGATIVE_INFINITY : y;
+        final boolean near = line - y <= Autopilot.SHORT_OF;
+        if (near || y > rt.climbBest + CLIMB_GAIN) {
+            rt.climbBest = near ? Double.NEGATIVE_INFINITY : y;
             rt.climbStuck = 0;
             return false;
         }
         return ++rt.climbStuck >= CLIMB_STUCK_TICKS;
+    }
+
+    /**
+     * Climbing, it comes no higher. Something solid right above it (set there while it climbed, or what the network could
+     * not see) holds it down: that is told as a block on the line ahead, and it waits and goes another way or back, as
+     * when something is in its way up over a point. Nothing there: the line is too high for it ({@link #tooHigh}).
+     */
+    private static void cannotClimb(ServerLevel level, AircraftBlockEntity be, Runtime rt, RouteNetwork net, double line) {
+        final Craft c = rt.craft;
+        final BlockPos seen = firstSolid(level, above(c, line));
+        if (seen == null) {
+            tooHigh(be, rt, net, line);
+            return;
+        }
+        final Edge ahead = be.leg + 1 < be.route.size() ? net.edge(be.route.get(be.leg), be.route.get(be.leg + 1)) : null;
+        if (ahead != null) net.reportBlocked(level, ahead, seen);
+        tell(be, "flight.note.blocked", seen.getX(), seen.getY(), seen.getZ());
+        rt.climbBest = Double.NEGATIVE_INFINITY;
+        rt.climbStuck = 0;
+        rt.pilot.altTarget = c.pos().y;
+        rt.from = overPoint(net, be.route.get(be.leg), c.pos().y);
+        hold(be, rt, Phase.RETREAT);
+    }
+
+    /** The space over the aircraft up to {@code goal}: from the middle of the aircraft up (not what it stands or hangs over). */
+    private static Tube above(Craft c, double goal) {
+        final Vec3 p = c.pos();
+        final double half = RouteRules.tubeHalfHeight(c.type.shipClass), from = p.y + half;
+        return new Tube(new Vec3(p.x, from, p.z), new Vec3(p.x, Math.max(from, goal), p.z), RouteRules.tubeRadius(c.type.shipClass), half);
     }
 
     /**
@@ -1764,18 +1966,23 @@ final class FlightController {
         reroute(be, rt, net);
         // (Called off by it: the colony is told why when the aircraft is back.)
         if (be.cancelled && !before) be.cancelNote = "flight.note.cancelled_too_high";
+        reached(c.level, be, "too_high");
     }
 
-    /** Back at the point behind the blocked line: another way to the destination, else home, else wait here. */
+    /**
+     * Back at the point behind the blocked line: another way to the destination, else home, else wait here. Over the
+     * destination itself (rescued from distress while it was being placed over the pad, or waiting there for the pad to be
+     * free) the way is that one point: it goes down there.
+     */
     private static void reroute(AircraftBlockEntity be, Runtime rt, RouteNetwork net) {
         final BlockPos here = be.route.get(be.leg);
         // (Without the lines it goes round because of another ship; when the way round is gone meanwhile, the same way again.)
         List<BlockPos> way = be.destination == null ? List.of() : net.route(here, be.destination, shipClass(be), rt.avoid);
-        if (way.size() < 2 && !rt.avoid.isEmpty() && be.destination != null) {
+        if (way.isEmpty() && !rt.avoid.isEmpty() && be.destination != null) {
             rt.avoid.clear();
             way = net.route(here, be.destination, shipClass(be));
         }
-        if (way.size() < 2 && be.origin != null && !be.cancelled) {
+        if (way.isEmpty() && be.origin != null && !be.cancelled) {
             way = net.route(here, be.origin, shipClass(be));
             if (!way.isEmpty()) {
                 be.cancelled = true;
@@ -1849,8 +2056,9 @@ final class FlightController {
         }
         final RouteNetwork.Node node = be.destination == null ? null : net.node(be.destination);
         rt.heading = node == null ? rt.craft.yaw() : node.heading();
-        // Across first: the heading at a right angle to the pad's that is nearer to where the nose points now.
-        rt.acrossHeading = Math.abs(Autopilot.wrap(rt.heading + 90 - rt.craft.yaw())) <= 90 ? rt.heading + 90 : rt.heading - 90;
+        final double yaw = rt.craft.yaw();
+        // The heading at a right angle to the pad's that is nearer to where the nose points now.
+        rt.acrossHeading = Math.abs(Autopilot.wrap(rt.heading + 90 - yaw)) <= 90 ? rt.heading + 90 : rt.heading - 90;
         rt.acrossAim = 0;
         rt.alignRounds = 0;
         // As closely as ever, beside a pier and over a floor's connector as well (placed only to half a block, the
@@ -1859,12 +2067,33 @@ final class FlightController {
         rt.pilot.placeWithin = rt.craft.type.placeWithin;
         rt.floorDock = 0;
         rt.floorDockTicks = 0;
-        placeAcross(rt, Vec3.atBottomCenterOf(be.destination == null ? BlockPos.containing(rt.craft.pos()) : berthBlock(level, net, be.destination, AircraftType.of(be.type)).below()));
+        final Vec3 p = rt.craft.pos();
+        final Vec3 middle = Vec3.atBottomCenterOf(be.destination == null ? BlockPos.containing(p) : berthBlock(level, net, be.destination, rt.craft.type).below());
         rt.placeStep = 0;
+        if (airborne(net, be.destination)) {
+            placeAcross(rt, middle);
+        } else {
+            final double dx = middle.x - p.x, dz = middle.z - p.z;
+            if (Math.hypot(dx, dz) <= 2.0 * rt.pilot.placeWithin) {
+                LOGGER.atLevel(STEPS).log("[Airline/flight] the aircraft is already near the middle of the pad: skipped moving toward it first.");
+                placeAlong(be, rt, middle);
+            } else {
+                final double toward = Math.toDegrees(Math.atan2(dz, dx));
+                final double approach = Math.abs(Autopilot.wrap(toward - yaw)) <= 90 ? toward : toward + 180;
+                rt.pilot.placeAt(approach, middle.x, middle.z);
+            }
+        }
         be.phase = Phase.ALIGN;
         be.timer = 0;
         be.setChanged();
         replan(be, rt, 0);
+    }
+
+    /** Along the pad the aircraft's own block is placed over the middle: its floor must line up with the world's grid. */
+    private static void placeAlong(AircraftBlockEntity be, Runtime rt, Vec3 middle) {
+        rt.pilot.placeAt(rt.heading, middle.x, middle.z, true);
+        rt.placeStep = 1;
+        be.timer = 0;
     }
 
     /** Across the pad: the centre of mass is put {@code acrossAim} to the right of the middle (looking along the pad's heading). */
@@ -2050,9 +2279,10 @@ final class FlightController {
         be.manifest.putAll(first.goods);
         be.freightColony = first.colony;
         if (first != firstWas) {
+            // (Not the pad of the colony that was first: with no place there now, the pad is looked for when it leaves.)
             final RouteNetwork net = RouteNetwork.get(level);
             final Cargo.Landing place = Cargo.landingIn(level, net, be.at, first.colony, rt.craft.id(), shipClass(be));
-            if (place.there() != null) be.destination = place.landing().pad();
+            be.destination = place.there() == null ? null : place.landing().pad();
         }
     }
 
@@ -2090,7 +2320,7 @@ final class FlightController {
                 be.route = new ArrayList<>(way);
                 be.leg = 0;
                 be.timer = 0;
-                be.phase = Phase.BOARDING;      // the pilot sits already: this takes off at once
+                be.phase = Phase.BOARDING;      // the pilot sits already: check whether the aircraft can leave
                 note(be, "on to colony " + be.freightColony + " (a round: " + roundText(be) + ")");
                 be.setChanged();
                 return true;
@@ -2216,9 +2446,10 @@ final class FlightController {
             be.note = "nothing to load";
             return;
         }
-        // The way and the pad were found when the loading began; that can be a day ago.
+        // The way and the pad were found when the loading began; that can be a day ago. (No pad yet: one of the colony's.)
         final RouteNetwork net = RouteNetwork.get(level);
-        final Landing landing = be.destination == null ? new Landing(null, "flight.no_route") : landing(level, net, be.at, be.destination, rt.craft.id(), false, shipClass(be));
+        final Landing landing = be.destination == null ? Cargo.landingIn(level, net, be.at, be.freightColony, rt.craft.id(), shipClass(be)).landing()
+                : landing(level, net, be.at, be.destination, rt.craft.id(), false, shipClass(be));
         if (landing.pad() == null) {
             if (!rt.toldWaiting) tell(be, "flight.note.no_way_out");
             rt.toldWaiting = true;
@@ -2264,6 +2495,7 @@ final class FlightController {
         be.manifest.values().removeIf(count -> count <= 0);
         be.settled = true;
         if (delivered == 0) be.quietUntil = level.getGameTime() + Cargo.quietTicks();
+        else reached(level, be, "delivery");
         ledger.log(String.format("colony %d -> colony %d: delivered %d, carried back %d", be.homeColony, be.freightColony, delivered, kept));
         be.note = "delivered " + delivered + ", carrying back " + kept;
         be.setChanged();
@@ -2278,12 +2510,20 @@ final class FlightController {
     private static void unload(ServerLevel level, AircraftBlockEntity be, Runtime rt, RouteNetwork net) {
         be.timer++;
         if (be.at == null || Handling.between(be)) return;
+        // (Before the lists and the colony are read: a round that never left counts from its first colony.)
+        firstStopAgain(be);
         final Craft c = rt.craft;
         final boolean carried = Cargo.pilotCarries(), berthOver = level.getGameTime() >= be.landed + Cargo.berthTicks();
         final WantLedger ledger = WantLedger.get(level.getServer());
         final WantLedger.Key there = key(level, be.freightColony), home = key(level, be.homeColony);
         final BuildingAirfield here = Cargo.airfieldAt(level, be.at);
         if (!be.at.equals(be.home)) {
+            if (carried && pilotGone(level, be)) {
+                // The pilot died here: nobody carries any more and nobody flies home. The cargo is settled as it lies (what
+                // is in the hold stays there), and the aircraft waits as one that cannot go home (see goHome).
+                stayAway(level, be, rt);
+                return;
+            }
             if (!be.settled) {
                 if (Handling.move(level, be, rt, Handling.Flow.UNLOAD_THERE)) return;
                 // The store is full: with somebody carrying, the rest waits for room (couriers empty the store) until the berth is over.
@@ -2315,7 +2555,7 @@ final class FlightController {
             be.leg = 0;
             be.returning = true;
             be.timer = 0;
-            be.phase = Phase.BOARDING;      // the pilot sits already: this takes off at once
+            be.phase = Phase.BOARDING;      // the pilot sits already: check whether the aircraft can leave
             be.setChanged();
             return;
         }
@@ -2630,7 +2870,26 @@ final class FlightController {
         return new Answer(true, "flight.spawned", pad.getX(), pad.getY(), pad.getZ());
     }
 
+    /** Where a flight sent by command lands, for that aircraft. */
+    @FunctionalInterface
+    private interface Destination {
+        Landing find(RouteNetwork net, AircraftBlockEntity be, Runtime rt);
+    }
+
+    /** The pad it lands on: the one asked for, or another pad of that airfield (its own home is never exchanged). */
     static Answer send(ServerLevel level, BlockPos from, BlockPos to, boolean round, @Nullable Mob pilot) {
+        return send(level, from, round, pilot, (net, be, rt) -> landing(level, net, from, to, rt.craft.id(), to.equals(be.home), shipClass(be)));
+    }
+
+    /**
+     * To a colony: the first of its places that takes the class (see {@link Cargo#landingIn}). The pilot is the aircraft's
+     * own, or one of the airfield's that its home belongs to (an anchorage's: its colony's airfield) that is free.
+     */
+    static Answer sendToColony(ServerLevel level, BlockPos from, int colony, boolean round) {
+        return send(level, from, round, null, (net, be, rt) -> Cargo.landingIn(level, net, from, colony, rt.craft.id(), shipClass(be)).landing());
+    }
+
+    private static Answer send(ServerLevel level, BlockPos from, boolean round, @Nullable Mob asked, Destination destination) {
         final RouteNetwork net = RouteNetwork.get(level);
         AircraftBlockEntity be = null;
         for (final AircraftBlockEntity aircraft : loaded(level)) if (from.equals(aircraft.at)) be = aircraft;
@@ -2639,9 +2898,15 @@ final class FlightController {
         if (be.phase != Phase.PARKED) return new Answer(false, "flight.busy");
         if (be.modifying) return new Answer(false, "flight.modifying");
         if (!be.lacks.isEmpty()) return new Answer(false, "flight.unfit", Shipyard.partNames(be.lacks));
+        Mob pilot = asked;
+        if (pilot == null) {
+            pilot = pilot(level, be);
+            if (pilot != null && onItsWay(level, pilot, be)) pilot = null;
+            final BuildingAirfield home = Cargo.airfieldAt(level, be.home), crew = home == null ? null : Cargo.storeOf(home);
+            if (pilot == null && crew != null) pilot = Cargo.freePilot(level, crew, be);
+        }
         if (pilot == null) return new Answer(false, "flight.no_pilot");
-        // The pad it lands on: the one asked for, or another pad of that airfield (its own home is never exchanged).
-        final Landing landing = landing(level, net, from, to, rt.craft.id(), to.equals(be.home), shipClass(be));
+        final Landing landing = destination.find(net, be, rt);
         if (landing.pad() == null) return new Answer(false, landing.why());
         final List<BlockPos> way = net.route(from, landing.pad(), shipClass(be));
         final long fuelNeeded = Fuel.need(rt.craft.type, flightTicks(net, way, rt.craft.type) * (round ? 2 : 1));
@@ -2717,6 +2982,13 @@ final class FlightController {
             }
             case LOAD, BOARDING -> {
                 if (be.cancelled || be.returning) return new Answer(false, "flight.cancel.too_late");
+                if (be.cargo && !atHome) {
+                    // On a round, boarding for its next colony: as at its destination, it is settled and flies home.
+                    stayAway(level, be, rt);
+                    be.quietUntil = level.getGameTime() + Cargo.quietTicks();
+                    tell(be, "flight.note.coming_home");
+                    return new Answer(true, "flight.cancel.coming_home");
+                }
                 final Mob pilot = pilot(level, be);
                 if (pilot != null && Boarding.state(pilot) != Boarding.State.NONE) Boarding.leave(pilot, null);
                 be.timer = 0;
@@ -2760,22 +3032,25 @@ final class FlightController {
     }
 
     /**
-     * Takes away every aircraft that was given up (STRANDED) and is loaded here. What is in its hold is not lost: it goes
-     * to the player who gave the order (what does not fit falls at that player's feet), or, without a player, falls where
-     * the aircraft was. A pilot still on the seat is brought to the ground by the boarding code (the ship is gone).
+     * Takes away every aircraft that was given up (STRANDED), or that stands away from home with its pilot gone for good
+     * ({@link #leftWithoutPilot}), and is loaded here. What is in its hold and its fuel store is not lost: it goes to the
+     * player who gave the order (what does not fit falls at that player's feet), or, without a player, falls where the
+     * aircraft was. A pilot still on the seat is brought to the ground by the boarding code (the ship is gone).
      */
     static Answer clear(ServerLevel level, @Nullable ServerPlayer receiver) {
         int ships = 0, goods = 0;
         Vec3 where = Vec3.ZERO;
         for (final AircraftBlockEntity be : loaded(level)) {
-            if (be.phase != Phase.STRANDED) continue;
+            if (be.phase != Phase.STRANDED && !leftWithoutPilot(level, be)) continue;
             final Runtime rt = runtime(be);
             if (rt == null || rt.craft.ship.isRemoved()) continue;
             final Craft c = rt.craft;
             where = c.pos();
+            final List<ItemStack> out = new ArrayList<>();
             final IItemHandler hold = Cargo.hold(c);
-            for (int slot = 0; slot < hold.getSlots(); slot++) {
-                final ItemStack stack = hold.extractItem(slot, Integer.MAX_VALUE, false);
+            for (int slot = 0; slot < hold.getSlots(); slot++) out.add(hold.extractItem(slot, Integer.MAX_VALUE, false));
+            for (int slot = 0; slot < be.store.getContainerSize(); slot++) out.add(be.store.removeItemNoUpdate(slot));
+            for (final ItemStack stack : out) {
                 if (stack.isEmpty()) continue;
                 goods += stack.getCount();
                 if (receiver != null) ItemHandlerHelper.giveItemToPlayer(receiver, stack);
@@ -2802,24 +3077,44 @@ final class FlightController {
     }
 
     /**
-     * Forgets the aircraft of a home that are not loaded here now: their lines leave the timetable, so that the pad is no
+     * Forgets the aircraft of these homes that are not loaded here now: their lines leave the timetable, so that the pad is no
      * longer kept for them. For an aircraft that is gone for good without having been taken away by the clear command
      * (its ship was removed by other means); an aircraft that still exists writes its line again when it is loaded.
      */
-    static Answer forget(ServerLevel level, BlockPos home) {
+    static Answer forget(ServerLevel level, java.util.Collection<BlockPos> homes) {
+        loaded(level);
+        final Timetable table = Timetable.get(level.getServer());
+        final String dimension = level.dimension().location().toString();
+        final java.util.Set<BlockPos> emptied = new java.util.HashSet<>();
+        int dropped = 0;
+        for (final Timetable.Entry entry : table.entries()) {
+            if (!entry.dimension().equals(dimension) || !homes.contains(entry.home()) || LOADED.containsKey(entry.ship())) continue;
+            table.remove(entry.ship());
+            Airspace.get(level.getServer()).remove(entry.ship());
+            emptied.add(entry.home());
+            dropped++;
+        }
+        // A pilot may have been left waiting where one of them stood.
+        for (final BlockPos home : emptied) safely(() -> sendPilotsHome(level, home));
+        return dropped == 0 ? new Answer(false, "flight.forget.none") : new Answer(true, "flight.forget.done", dropped);
+    }
+
+    /**
+     * {@link #forget} for every home in this dimension that is no airfield's pad any more (the colony or its airfield is
+     * gone): such a home cannot be named by its colony.
+     */
+    static Answer forgetHomeless(ServerLevel level) {
         loaded(level);
         final Timetable table = Timetable.get(level.getServer());
         final String dimension = level.dimension().location().toString();
         int dropped = 0;
         for (final Timetable.Entry entry : table.entries()) {
-            if (!entry.dimension().equals(dimension) || !home.equals(entry.home()) || LOADED.containsKey(entry.ship())) continue;
+            if (!entry.dimension().equals(dimension) || LOADED.containsKey(entry.ship()) || Cargo.airfieldAt(level, entry.home()) != null) continue;
             table.remove(entry.ship());
             Airspace.get(level.getServer()).remove(entry.ship());
             dropped++;
         }
-        // A pilot may have been left waiting where one of them stood.
-        if (dropped > 0) safely(() -> sendPilotsHome(level, home));
-        return dropped == 0 ? new Answer(false, "flight.forget.none") : new Answer(true, "flight.forget.done", dropped);
+        return dropped == 0 ? new Answer(false, "flight.forget.homeless.none") : new Answer(true, "flight.forget.homeless.done", dropped);
     }
 
     /**

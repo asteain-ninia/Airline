@@ -16,6 +16,7 @@ final class Autopilot {
     /** Height to keep (world y of the ship's own position). */
     double altTarget;
     private double integral, carry;
+    private boolean dropping;
     /** The leg being flown, world coordinates. */
     private double ax, az, bx, bz;
     private boolean guide;
@@ -60,7 +61,7 @@ final class Autopilot {
         this.placeWithin = craft.type.placeWithin;
     }
 
-    /** How closely the ship is placed (blocks along each axis): the design's own, or less closely beside a pier (its connectors pull). */
+    /** How closely the ship is placed (blocks along each axis): the design's own, beside a pier as well (see FlightController where it is set). */
     double placeWithin;
 
     /**
@@ -179,6 +180,41 @@ final class Autopilot {
         carry = 0;
     }
 
+    /** Whether there is room to drop, allowing for the way the ship will keep going while the hot air comes back. */
+    boolean shouldDrop(double rest) {
+        final double projected = c.pos().y - rest + Math.min(0.0, c.vel().y) * t.dropLeadSeconds;
+        return t.dropDrop > 0 && projected > t.dropUntil;
+    }
+
+    /** Takes a fixed number of notches off the current balance and leaves the lever there. */
+    int startDrop() {
+        dropping = true;
+        altTarget = c.pos().y;
+        final int lever = (int) Math.round(Math.max(0, Math.min(15, t.hoverLever + integral - t.dropDrop)));
+        c.burner(lever);
+        return lever;
+    }
+
+    boolean dropping() {
+        return dropping;
+    }
+
+    /**
+     * The height keeper takes over, with the same balance as before the drop, aiming where the ship will have come to
+     * rest once the hot air is back (its downward speed for the design's dropLeadSeconds further down, no lower than
+     * {@code lowest}): aimed at where it is, it pushed the ship back up the blocks it still sank.
+     */
+    void endDrop(double lowest) {
+        dropping = false;
+        altTarget = Math.max(lowest, Math.min(c.pos().y, c.pos().y + c.vel().y * t.dropLeadSeconds));
+    }
+
+    /** No drop any more, the height kept where the ship is (a flight taken up again). */
+    void stopDropping() {
+        dropping = false;
+        altTarget = c.pos().y;
+    }
+
     /**
      * Raises the height target toward {@code goal} at the design's climbing rate, more slowly over the last three
      * blocks (down to a quarter of the rate): hot air comes and goes slowly, and what is too much at the top takes long
@@ -202,8 +238,15 @@ final class Autopilot {
      */
     boolean atHeight(double goal) {
         final double off = c.pos().y - goal, rate = Math.abs(c.vel().y);
-        return t.climbRate > 0 ? off > -0.5 && off < 1.75 && rate < 0.6 : Math.abs(off) < 0.5 && rate < 0.2;
+        return t.climbRate > 0 ? off > -SHORT_OF && off < 1.75 && rate < 0.6 : Math.abs(off) < SHORT_OF && rate < 0.2;
     }
+
+    /**
+     * How far below a line's height an aircraft may be and count as at that height ({@link #atHeight}). Further below
+     * it, an aircraft that comes no higher cannot climb to the line (FlightController's stalled): the two use this one figure,
+     * so that there is no height at which a climb neither ends nor is found to be stuck.
+     */
+    static final double SHORT_OF = 0.5;
 
     double remaining() {
         final Vec3 p = c.pos();
@@ -247,8 +290,9 @@ final class Autopilot {
                 }
             }
         }
+        if (dropping) altTarget = c.pos().y;
         if (tick % t.period != 0) return;
-        height();
+        if (!dropping) height();
         deciding = true;
         try {
             if (halting) {

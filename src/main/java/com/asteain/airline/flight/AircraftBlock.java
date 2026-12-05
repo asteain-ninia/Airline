@@ -50,13 +50,21 @@ public final class AircraftBlock extends BaseEntityBlock {
     // down on the pad. The block itself begins nothing and chooses nothing.)
 
     /**
-     * Broken by a player: what the fuel store holds drops where the block stood. (Only then: when the blocks of a finished
-     * aircraft are made a ship, this block moves into the ship with its store, and nothing must drop.)
+     * Broken by a player: what the fuel store holds drops where the block stood. (Only then, and when it is blown up: when
+     * the blocks of a finished aircraft are made a ship, this block moves into the ship with its store, and nothing must
+     * drop, so the store is not emptied on every removal.)
      */
     @Override
     public BlockState playerWillDestroy(Level level, BlockPos pos, BlockState state, Player player) {
         if (!level.isClientSide && level.getBlockEntity(pos) instanceof AircraftBlockEntity aircraft) net.minecraft.world.Containers.dropContents(level, pos, aircraft.store);
         return super.playerWillDestroy(level, pos, state, player);
+    }
+
+    /** Blown up: what the fuel store holds drops as well (an explosion goes past {@link #playerWillDestroy}). */
+    @Override
+    public void onBlockExploded(BlockState state, Level level, BlockPos pos, net.minecraft.world.level.Explosion explosion) {
+        if (!level.isClientSide && level.getBlockEntity(pos) instanceof AircraftBlockEntity aircraft) net.minecraft.world.Containers.dropContents(level, pos, aircraft.store);
+        super.onBlockExploded(state, level, pos, explosion);
     }
 
     /** Used with an empty hand: the aircraft's fuel store opens (fuel only). */

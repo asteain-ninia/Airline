@@ -18,8 +18,11 @@ import java.util.Map;
 
 /**
  * The lines of the air network as players' maps show them (JourneyMap, when a player has it). Each player is sent the
- * lines of the dimension they
- * are in when they join or change dimension, and again whenever those lines change (looked at every five seconds).
+ * lines of the dimension they are in when they join, change dimension or come back to life (perhaps in another
+ * dimension), and again whenever those lines change (looked at every five seconds).
+ *
+ * <p>The message has no limit on its size of its own: a line is 18 bytes, and Minecraft's limit for a message from the
+ * server (1 MiB) would take some 58,000 lines of drawn routes in one dimension.</p>
  */
 public final class RouteMap {
     /** A line between two points. {@code open}: the largest class that may fly it ({@link ShipClass} ordinal), -1 for none. */
@@ -67,6 +70,11 @@ public final class RouteMap {
     }
 
     public static void onChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) send(player);
+    }
+
+    /** Coming back to life may put the player into another dimension, without a change of dimension being told. */
+    public static void onRespawn(PlayerEvent.PlayerRespawnEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) send(player);
     }
 

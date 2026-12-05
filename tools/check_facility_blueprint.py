@@ -2,8 +2,7 @@
 
     python tools/check_facility_blueprint.py <設計図のファイル> <施設> <レベル>
 
-施設は airfield(小型飛行場)、mediumairfield、largeairfield、anchorage。約束は
-ColonyPatchServer/design/classes-2026-10-14/facility-design-brief.md の「形の約束」:
+施設は airfield(小型飛行場)、mediumairfield、largeairfield、anchorage。約束は route/Facility.java の注記と同じ:
 
 1. 小屋ブロックが設計図の基準点(primary_offset)にある。
 2. 台 1 の床の中心 = 小屋から 東へ 1、下へ 1、北へ(h + 8)。床は中心から各方向に h の正方形で、空気が無い。

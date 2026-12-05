@@ -94,9 +94,14 @@ public final class Flights {
         return available() ? FlightController.cancel(level, home) : OFF;
     }
 
-    /** Drops the timetable's lines of the aircraft of this home that are not loaded now (for an aircraft that is gone for good). */
-    public static Answer forget(ServerLevel level, BlockPos home) {
-        return available() ? FlightController.forget(level, home) : OFF;
+    /** Drops the timetable's lines of the aircraft of these homes that are not loaded now (for an aircraft that is gone for good). */
+    public static Answer forget(ServerLevel level, java.util.Collection<BlockPos> homes) {
+        return available() ? FlightController.forget(level, homes) : OFF;
+    }
+
+    /** The same for every home that is no airfield's pad any more (its colony or its airfield is gone). */
+    public static Answer forgetHomeless(ServerLevel level) {
+        return available() ? FlightController.forgetHomeless(level) : OFF;
     }
 
     /** Whether an aircraft may come to stand on this pad: nobody stands there or is expected, and it is no other aircraft's home. */
@@ -208,6 +213,39 @@ public final class Flights {
 
     static void buildingStopped(ServerLevel level, AircraftBlockEntity aircraft) {
         if (available()) Shipyard.removed(level, aircraft);
+    }
+
+    /** The blocks of the design that is being built on an airfield's own pad: where each stands in the world and how, bottom layer first (the order a builder goes by). */
+    public static java.util.List<java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState>> siteBlocks(ServerLevel level, com.asteain.airline.colony.BuildingAirfield airfield) {
+        final java.util.List<java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState>> blocks = new java.util.ArrayList<>();
+        final BlockPos base = airfield.pad().above();
+        if (!available() || !(level.getBlockEntity(base) instanceof AircraftBlockEntity site)) return blocks;
+        final java.util.Map<BlockPos, Shipyard.Part> parts = Shipyard.parts(level, AircraftType.of(site.type), Shipyard.turn(airfield.padHeading()));
+        if (parts == null) return blocks;
+        parts.forEach((part, wanted) -> {
+            if (!part.equals(BlockPos.ZERO)) blocks.add(java.util.Map.entry(base.offset(part), wanted.state()));
+        });
+        blocks.sort(java.util.Comparator.<java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState>>comparingInt(block -> block.getKey().getY())
+                .thenComparingInt(block -> block.getKey().getX()).thenComparingInt(block -> block.getKey().getZ()));
+        return blocks;
+    }
+
+    /** The belts of a design, each as the places of its segments in the design from start to end. */
+    public static java.util.List<java.util.List<BlockPos>> beltsOf(ServerLevel level, String design) {
+        final java.util.List<java.util.List<BlockPos>> belts = new java.util.ArrayList<>();
+        final java.util.Map<BlockPos, Shipyard.Part> parts = available() ? Shipyard.parts(level, AircraftType.of(design)) : null;
+        if (parts == null) return belts;
+        for (final BlockPos part : new java.util.TreeSet<>(parts.keySet())) {
+            final java.util.List<BlockPos> belt = Shipyard.beltOf(parts, part);
+            if (belt != null && belt.get(0).equals(part)) belts.add(belt);
+        }
+        return belts;
+    }
+
+    /** The whole belt a block of a building site belongs to, from its start to its end (null: no belt of a site). */
+    @org.jetbrains.annotations.Nullable
+    public static java.util.List<java.util.Map.Entry<BlockPos, net.minecraft.world.level.block.state.BlockState>> beltAt(ServerLevel level, BlockPos pos) {
+        return available() ? Shipyard.beltAt(level, pos) : null;
     }
 
     /** How many blocks of its design an aircraft that is being built still lacks (-1: the design cannot be read). */
@@ -477,6 +515,15 @@ public final class Flights {
     /** Sends the aircraft that stands on the pad {@code from} to the pad {@code to}, flown by the given pilot; back again when {@code round}. */
     public static Answer send(ServerLevel level, BlockPos from, BlockPos to, boolean round, @Nullable Mob pilot) {
         return available() ? FlightController.send(level, from, to, round, pilot) : OFF;
+    }
+
+    /**
+     * Sends the aircraft that stands on the pad {@code from} to the colony {@code colony}: to the first of its places that
+     * takes the aircraft's class and has a free pad with a way to it (as cargo flights choose). Flown by the aircraft's own
+     * pilot, or by one of its airfield's that no other aircraft has on its way.
+     */
+    public static Answer sendToColony(ServerLevel level, BlockPos from, int colony, boolean round) {
+        return available() ? FlightController.sendToColony(level, from, colony, round) : OFF;
     }
 
     /**

@@ -1,0 +1,27 @@
+{
+  "parent": "airline:airline/medium_airfield",
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "display": {
+    "title": {
+      "translate": "advancements.airline.large_airfield.title"
+    },
+    "description": {
+      "translate": "advancements.airline.large_airfield.description"
+    },
+    "icon": {
+      "count": 1,
+      "id": "airline:blockhutlargeairfield"
+    },
+    "frame": "task",
+    "hidden": false
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ]
+}

@@ -1,4 +1,4 @@
-"""建築ツールのカテゴリーの絵と、パックの絵を作る(2026-10-14 夜のご裁定 A: パックは Airline のまま、絵を付ける)。
+"""建築ツールのカテゴリーの絵と、パックの絵を作る。
 
     python tools/make_pack_icons.py <MineColonies の jar>
 

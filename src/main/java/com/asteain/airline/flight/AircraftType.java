@@ -103,10 +103,15 @@ public final class AircraftType {
         return wanted == null || wanted.isEmpty() || wanted.equals(com.ldtteam.domumornamentum.client.model.data.MaterialTextureData.readFromItemStack(have));
     }
 
-    /** The item a lacking part's key stands for (see {@link #partKey}); empty for a block that has none. */
+    /**
+     * The item a lacking part's key stands for (see {@link #partKey}); empty for a block that has none. A key that names no
+     * block names the item itself (what puts in a block that has no item of its own: the mechanical belt for a belt).
+     */
     public static net.minecraft.world.item.ItemStack keyItem(String key) {
         final int bar = key.indexOf('|');
-        final net.minecraft.world.level.block.Block block = net.minecraft.core.registries.BuiltInRegistries.BLOCK.get(net.minecraft.resources.ResourceLocation.parse(bar < 0 ? key : key.substring(0, bar)));
+        final net.minecraft.resources.ResourceLocation name = net.minecraft.resources.ResourceLocation.parse(bar < 0 ? key : key.substring(0, bar));
+        if (bar < 0 && !net.minecraft.core.registries.BuiltInRegistries.BLOCK.containsKey(name)) return new net.minecraft.world.item.ItemStack(net.minecraft.core.registries.BuiltInRegistries.ITEM.get(name));
+        final net.minecraft.world.level.block.Block block = net.minecraft.core.registries.BuiltInRegistries.BLOCK.get(name);
         final net.minecraft.world.item.ItemStack stack = new net.minecraft.world.item.ItemStack(block.asItem());
         if (bar < 0 || stack.isEmpty()) return stack;
         final net.minecraft.nbt.CompoundTag texture = new net.minecraft.nbt.CompoundTag();
@@ -225,6 +230,12 @@ public final class AircraftType {
      * and as exactly).
      */
     public double fastDescentRate = 0.8, slowDescentWithin = 3.0;
+    /** Notches taken off the lever that holds the height for the first part of a landing; 0: lower the height target as usual. */
+    public int dropDrop = 0;
+    /** Blocks to leave for the slow descent, and seconds of downward travel allowed for while the hot air comes back. */
+    public double dropUntil = 2.0, dropLeadSeconds = 3.0;
+    /** Average blocks per second with the lever held down, for the plans of flights. */
+    public double dropSpeed = 1.0;
     /**
      * 1: the throttle levers are moved a few steps at a time only into and out of the manoeuvres under way (ahead,
      * astern, the gentle turns); a turn on the spot and a slow push set them at once (in the stratus and the oonagi the
@@ -352,7 +363,32 @@ public final class AircraftType {
         for (final BlockPos part : parts.keySet()) {
             if (part.getX() > ahead || part.getX() < -astern || Math.abs(part.getZ()) > half || part.getY() < 0 || part.getY() >= height) return "the block at " + part.toShortString() + " is outside the outline";
         }
+        final BlockPos apart = apart();
+        if (apart != null) return "the block at " + apart.toShortString() + " does not touch the rest by a face or an edge (it would fall off as a ship of its own)";
         return null;
+    }
+
+    /**
+     * A block that is not joined to the aircraft's own block through blocks that touch by a face or an edge; null when all
+     * are. Sable keeps a ship together only so (any block that is not air joins, a corner does not): a few ticks after
+     * the ship is made, every piece that hangs on nothing but air or a corner is split off as a ship of its own and falls.
+     */
+    @Nullable
+    private BlockPos apart() {
+        final java.util.Set<BlockPos> seen = new java.util.HashSet<>(), all = new java.util.HashSet<>(parts.keySet());
+        all.add(BlockPos.ZERO);
+        final java.util.ArrayDeque<BlockPos> next = new java.util.ArrayDeque<>(List.of(BlockPos.ZERO));
+        seen.add(BlockPos.ZERO);
+        while (!next.isEmpty()) {
+            final BlockPos at = next.poll();
+            for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) {
+                final int away = Math.abs(x) + Math.abs(y) + Math.abs(z);
+                if (away == 0 || away == 3) continue;
+                final BlockPos near = at.offset(x, y, z);
+                if (all.contains(near) && seen.add(near)) next.add(near);
+            }
+        }
+        return parts.keySet().stream().filter(part -> !seen.contains(part)).min(java.util.Comparator.<BlockPos>comparingInt(BlockPos::getY).thenComparingInt(BlockPos::getX).thenComparingInt(BlockPos::getZ)).orElse(null);
     }
 
     private static BlockPos pos(JsonElement element) {

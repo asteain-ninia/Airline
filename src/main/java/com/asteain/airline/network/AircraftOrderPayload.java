@@ -40,6 +40,8 @@ public record AircraftOrderPayload(BlockPos hut, String action, String design) i
     public static void handle(AircraftOrderPayload order, IPayloadContext context) {
         context.enqueueWork(() -> {
             if (!(context.player() instanceof ServerPlayer player) || !(player.level() instanceof ServerLevel level)) return;
+            // Only a hut whose chunk is loaded (the window is opened at the hut): finding the colony of a place loads its chunk.
+            if (!level.isLoaded(order.hut())) return;
             final IColony colony = IColonyManager.getInstance().getColonyByPosFromWorld(level, order.hut());
             if (colony == null || !(colony.getServerBuildingManager().getBuilding(order.hut()) instanceof BuildingAirfield airfield)) return;
             if (!colony.getPermissions().hasPermission(player, Action.MANAGE_HUTS)) {

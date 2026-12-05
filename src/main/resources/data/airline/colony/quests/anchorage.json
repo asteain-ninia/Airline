@@ -1,0 +1,100 @@
+{
+  "max-occurrences": 1,
+  "name": "airline.quests.anchorage",
+  "objectives": [
+    {
+      "type": "minecolonies:dialogue",
+      "target": 0,
+      "text": "airline.quests.anchorage.obj0",
+      "options": [
+        {
+          "answer": "airline.quests.anchorage.obj0.answer0",
+          "result": {
+            "type": "minecolonies:advanceobjective",
+            "go-to": 1
+          }
+        },
+        {
+          "answer": "airline.quests.anchorage.obj0.answer1",
+          "result": {
+            "type": "minecolonies:return"
+          }
+        }
+      ]
+    },
+    {
+      "type": "minecolonies:buildbuilding",
+      "details": {
+        "type": "airline:anchorage",
+        "count-existing": true,
+        "lvl": 1,
+        "next-objective": 2,
+        "qty": 1,
+        "target": 0
+      }
+    },
+    {
+      "type": "minecolonies:dialogue",
+      "target": 0,
+      "text": "airline.quests.anchorage.obj2",
+      "unlocks-rewards": [
+        0,
+        1
+      ],
+      "options": [
+        {
+          "answer": "airline.quests.anchorage.obj2.answer0",
+          "result": {
+            "type": "minecolonies:advanceobjective",
+            "go-to": 3
+          }
+        }
+      ]
+    }
+  ],
+  "parents": [
+    "airline:airfield"
+  ],
+  "rewards": [
+    {
+      "type": "minecolonies:item",
+      "details": {
+        "item": {
+          "count": 64,
+          "id": "minecraft:charcoal"
+        }
+      }
+    },
+    {
+      "type": "minecolonies:item",
+      "details": {
+        "item": {
+          "count": 4,
+          "id": "airline:buoy_2"
+        }
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "type": "minecolonies:state",
+      "state": {
+        "match": {
+          "type": "airline:mediumairfield",
+          "level": 1
+        },
+        "path": "buildingManager/buildings"
+      }
+    },
+    {
+      "type": "minecolonies:citizen",
+      "state": {
+        "match": {
+          "job": {
+            "type": "airline:pilot"
+          }
+        }
+      }
+    }
+  ]
+}

@@ -130,6 +130,11 @@ public final class RouteNetwork extends SavedData {
          */
         private double base;
         private int lift, padLift;
+        /**
+         * The blocks the line was raised over by its last look (the highest in a column, one for every time it went up):
+         * when one of them is taken away, the line is looked at again and may come down. Saved.
+         */
+        private List<BlockPos> raisedOver = List.of();
         /** Where the line passes over its two ends (for telling whether its shape changed). */
         private String over = "";
         /** Something changed in the line's way while it was being looked at: once that look is over, it is looked at again. */
@@ -262,6 +267,8 @@ public final class RouteNetwork extends SavedData {
         /** The smallest class kept out by what was found that does not keep out the small one, and where that was. */
         @Nullable ShipClass blockedFrom;
         @Nullable BlockPos blockedFromAt;
+        /** What the line was raised over so far (see {@link Edge#raisedOver}). */
+        final List<BlockPos> raisedOver = new ArrayList<>();
 
         Scan(Edge edge, List<List<Tube>> byClass, int lift, int limit) {
             this.edge = edge;
@@ -748,16 +755,21 @@ public final class RouteNetwork extends SavedData {
     /**
      * Something changed in a line's way that a new look may settle (it may be passed over higher, or lower again): looked
      * at again; when a look is under way, once more after it (starting it over with every block a builder sets could keep
-     * a long line from ever being looked at to its end).
+     * a long line from ever being looked at to its end). A blocked line stays blocked until the look is over: only what
+     * the look finds opens it (as "not verified" it would be flown at once, before anybody had looked).
      */
     private void lookAgain(Edge edge) {
         if (edge.queued && edge.scan != null && edge.scan.version == edge.version) {
             edge.again = true;
             return;
         }
-        // (A look that has become worthless is dropped by the next tick, which queues a new one for a line not verified.)
         edge.version++;
-        set(edge, State.UNVERIFIED, null);
+        if (edge.state != State.BLOCKED) set(edge, State.UNVERIFIED, null);
+        // A look that has become worthless is dropped here (the tick would queue a new one only for a line not verified).
+        if (edge.queued) {
+            queue.remove(edge.scan);
+            edge.queued = false;
+        }
         enqueue(edge);
     }
 
@@ -807,7 +819,8 @@ public final class RouteNetwork extends SavedData {
     /** Something solid keeps the classes from {@code from} up off a line (all of them: the line is blocked). */
     private void keepOut(Edge edge, ShipClass from, BlockPos at) {
         if (from == ShipClass.SMALL) {
-            if (edge.state != State.BLOCKED) reportBlocked(edge, at);
+            // (Also when it is blocked already but being looked at again: that look must not open it.)
+            if (edge.state != State.BLOCKED || edge.queued) reportBlocked(edge, at);
             return;
         }
         // A look under way may have passed that place already: its end must not open the line again (see the tick). Also
@@ -844,6 +857,7 @@ public final class RouteNetwork extends SavedData {
             shape(edge);
             edge.barred = bar(edge);
             edge.lift = edge.padLift;
+            edge.raisedOver = List.of();
             shape(edge);
             index(edge, true);
             edge.version++;
@@ -903,11 +917,7 @@ public final class RouteNetwork extends SavedData {
     private void lookAgain(BlockPos pad, boolean all) {
         for (final Edge edge : new ArrayList<>(around.getOrDefault(pad, List.of()))) {
             if (!all && edge.state != State.BLOCKED) continue;
-            if (edge.state != State.UNVERIFIED) {
-                edge.version++;
-                set(edge, State.UNVERIFIED, null);
-            }
-            enqueue(edge);
+            lookAgain(edge);
         }
     }
 
@@ -960,6 +970,7 @@ public final class RouteNetwork extends SavedData {
             }
             edge.blockedFromAt = stricter ? edge.blockedFromAt : scan.blockedFromAt;
             if (scan.lift != edge.lift) reshape(edge, scan.lift);
+            edge.raisedOver = List.copyOf(scan.raisedOver);
             if (scan.found != null) set(edge, State.BLOCKED, scan.found);
             else if (scan.gaps || edge.again) set(edge, State.UNVERIFIED, null);
             else set(edge, State.CLEAR, null);
@@ -988,7 +999,7 @@ public final class RouteNetwork extends SavedData {
             final BlockState state = chunk.getBlockState(pos);
             if (!(state.getBlock() instanceof BuoyBlock)) continue;
             boolean open = false;
-            for (final Edge edge : around.getOrDefault(pos, List.of())) open |= edge.state != State.BLOCKED;
+            for (final Edge edge : around.getOrDefault(pos, List.of())) for (final ShipClass c : ShipClass.values()) open |= edge.opens(c);
             // Without telling the neighbours: nothing else needs to know, and this must not look like a block change on a line.
             if (state.getValue(BuoyBlock.LIT) != open) level.setBlock(pos, state.setValue(BuoyBlock.LIT, open), 2);
         }
@@ -1067,16 +1078,13 @@ public final class RouteNetwork extends SavedData {
         final List<Node> fields = new ArrayList<>();
         for (final Node node : nodes.values()) if (node.kind() == Kind.AIRFIELD) fields.add(node);
         final TreeSet<Pair> now = new TreeSet<>();
-        final Map<Pair, Double> lengths = new HashMap<>();
         for (int i = 0; i < fields.size(); i++) {
             for (int j = i + 1; j < fields.size(); j++) {
                 final ShipClass both = common(fields.get(i), fields.get(j));
                 if (both == null) continue;
                 final List<BlockPos> way = route(fields.get(i).pos(), fields.get(j).pos(), both);
                 if (way.size() < 2) continue;
-                final Pair pair = Pair.of(fields.get(i).pos(), fields.get(j).pos());
-                now.add(pair);
-                lengths.put(pair, length(way));
+                now.add(Pair.of(fields.get(i).pos(), fields.get(j).pos()));
             }
         }
         if (now.equals(linked)) return;
@@ -1105,6 +1113,9 @@ public final class RouteNetwork extends SavedData {
             final View chunk;
             if (loaded != null) {
                 chunk = loaded::getBlockState;
+                // What was read from the save of this chunk (or asked for ahead) is older than the chunk now: let go.
+                saved.remove(key);
+                reading.remove(key);
             } else {
                 // Not loaded: read from the save, without loading it into the world.
                 final Saved saved = fromSave(level, key);
@@ -1228,9 +1239,14 @@ public final class RouteNetwork extends SavedData {
             scan.close(c, scan.needAt[c]);
             break;
         }
-        int lift = scan.lift;
-        for (int c = 0; c < scan.limit; c++) lift = Math.max(lift, scan.need[c]);
+        int lift = scan.lift, by = -1;
+        for (int c = 0; c < scan.limit; c++) {
+            if (scan.need[c] <= lift) continue;
+            lift = scan.need[c];
+            by = c;
+        }
         if (lift <= scan.lift) return false;
+        if (scan.needAt[by] != null) scan.raisedOver.add(scan.needAt[by]);
         scan.restart(build(scan.edge, lift), lift);
         return true;
     }
@@ -1271,7 +1287,10 @@ public final class RouteNetwork extends SavedData {
     private static final Saved WAITING = new Saved(true, 0, 0, 0);
     /** How many chunks ahead are asked for at once while one is being read. */
     private static final int READ_AHEAD = 64;
-    /** How long a chunk read from the save is used (it may be loaded, changed and saved again meanwhile). */
+    /**
+     * How long a chunk read from the save is used (it may be loaded, changed and saved again meanwhile), counted from when
+     * it was asked for. A read asked for ahead that nobody took up in that time is let go unread.
+     */
     private static final int SAVED_TICKS = 1200;
     private static final com.mojang.serialization.Codec<net.minecraft.world.level.chunk.PalettedContainer<BlockState>> SECTION_STATES =
             net.minecraft.world.level.chunk.PalettedContainer.codecRW(net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY, BlockState.CODEC,
@@ -1283,25 +1302,28 @@ public final class RouteNetwork extends SavedData {
             return size() > 512;
         }
     };
-    private final Map<Long, java.util.concurrent.CompletableFuture<java.util.Optional<CompoundTag>>> reading = new HashMap<>();
+    private record Reading(java.util.concurrent.CompletableFuture<java.util.Optional<CompoundTag>> read, long askedAt) {}
+
+    private final Map<Long, Reading> reading = new HashMap<>();
 
     /** A chunk that is not loaded, as it was saved; {@link #WAITING} while it is being read (the region files are read on their own thread). */
     private Saved fromSave(ServerLevel level, long key) {
         final long now = level.getGameTime();
         final Saved known = saved.get(key);
         if (known != null && now - known.readAt < SAVED_TICKS) return known;
-        final java.util.concurrent.CompletableFuture<java.util.Optional<CompoundTag>> read = reading.get(key);
-        if (read == null) {
-            reading.put(key, level.getChunkSource().chunkMap.read(new ChunkPos(key)));
+        Reading asked = reading.get(key);
+        if (asked != null && now - asked.askedAt() >= SAVED_TICKS) asked = null;
+        if (asked == null) {
+            reading.put(key, new Reading(level.getChunkSource().chunkMap.read(new ChunkPos(key)), now));
             return WAITING;
         }
-        if (!read.isDone()) return WAITING;
+        if (!asked.read().isDone()) return WAITING;
         reading.remove(key);
         Saved got;
         try {
-            got = decode(level, read.getNow(java.util.Optional.empty()).orElse(null), now);
+            got = decode(level, asked.read().getNow(java.util.Optional.empty()).orElse(null), asked.askedAt());
         } catch (RuntimeException unreadable) {
-            got = new Saved(true, now, 0, 0);
+            got = new Saved(true, asked.askedAt(), 0, 0);
         }
         saved.put(key, got);
         return got;
@@ -1322,8 +1344,13 @@ public final class RouteNetwork extends SavedData {
         return out;
     }
 
-    /** Now and then: lines that could not be seen completely are tried again, and buoys whose block is gone are dropped. */
+    /**
+     * Now and then: lines that could not be seen completely are tried again, buoys whose block is gone are dropped, and
+     * reads from the save that nobody took up are let go.
+     */
     private void sweep(ServerLevel level) {
+        final long now = level.getGameTime();
+        reading.values().removeIf(asked -> now - asked.askedAt() >= SAVED_TICKS);
         for (final Node node : new ArrayList<>(nodes.values())) {
             if (node.kind() != Kind.BUOY) continue;
             final LevelChunk chunk = level.getChunkSource().getChunkNow(node.pos().getX() >> 4, node.pos().getZ() >> 4);
@@ -1361,8 +1388,9 @@ public final class RouteNetwork extends SavedData {
             // A look under way that has raised the line looks at places the line does not take up yet: what changes there
             // has the line looked at once more.
             if (edge.queued && edge.scan != null && edge.scan.lift != edge.lift && edge.scan.holds(pos.getX(), pos.getY(), pos.getZ())) edge.again = true;
-            // A block taken away in the column of what keeps the line closed (a column too high to pass over may have come lower).
-            if (!solid && ((edge.state == State.BLOCKED && edge.barred == null && column(edge.blockedAt, pos)) || column(edge.blockedFromAt, pos))) {
+            // A block taken away in the column of what keeps the line closed (a column too high to pass over may have come
+            // lower), or of what the line was raised over (it may come down again: raised, it may be too high for a class).
+            if (!solid && ((edge.state == State.BLOCKED && edge.barred == null && column(edge.blockedAt, pos)) || column(edge.blockedFromAt, pos) || raisedBy(edge, pos))) {
                 lookAgain(edge);
                 continue;
             }
@@ -1377,6 +1405,13 @@ public final class RouteNetwork extends SavedData {
 
     private static boolean column(@Nullable BlockPos a, BlockPos b) {
         return a != null && a.getX() == b.getX() && a.getZ() == b.getZ();
+    }
+
+    /** Whether a place lies in a column the line was raised over, below the line. */
+    private static boolean raisedBy(Edge edge, BlockPos pos) {
+        if (edge.lift <= edge.padLift || pos.getY() >= edge.height()) return false;
+        for (final BlockPos over : edge.raisedOver) if (column(over, pos)) return true;
+        return false;
     }
 
     // ---- routes -------------------------------------------------------------------------------------------
@@ -1482,6 +1517,8 @@ public final class RouteNetwork extends SavedData {
             if (edge.blockedFrom != null) line.putString("blockedFrom", edge.blockedFrom.name());
             if (edge.blockedFrom != null && edge.blockedFromAt != null) line.putLong("blockedFromAt", edge.blockedFromAt.asLong());
             if (edge.lift > edge.padLift) line.putInt("lift", edge.lift);
+            if (edge.lift > edge.padLift && !edge.raisedOver.isEmpty())
+                line.putLongArray("raisedOver", edge.raisedOver.stream().mapToLong(BlockPos::asLong).toArray());
             lines.add(line);
         }
         tag.put("lines", lines);
@@ -1521,6 +1558,9 @@ public final class RouteNetwork extends SavedData {
             edge.blockedFromAt = edge.blockedFrom != null && line.contains("blockedFromAt") ? BlockPos.of(line.getLong("blockedFromAt")) : null;
             // As high as it was found to pass over the blocks on its way (relink() made it as high as the pads ask for).
             if (line.getInt("lift") > edge.lift) network.reshape(edge, line.getInt("lift"));
+            final List<BlockPos> over = new ArrayList<>();
+            for (final long at : line.getLongArray("raisedOver")) over.add(BlockPos.of(at));
+            edge.raisedOver = List.copyOf(over);
         }
         // (Which lines cannot pass over a landing pad was worked out by relink(); what was saved does not change that.)
         for (final Edge edge : network.edges.values()) {

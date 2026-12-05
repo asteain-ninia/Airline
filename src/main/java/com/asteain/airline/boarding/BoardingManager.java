@@ -425,7 +425,7 @@ public final class BoardingManager {
                 return;
             }
             // Something else made it stand up or took it away. If it is still at the seat, make sure it stands on the deck.
-            if (ship != null && citizen.position().distanceTo(session.lastSit) <= TAKEN_AWAY) standUp(citizen, world(ship, standPlace(level, ship, session)));
+            if (citizen.position().distanceTo(session.lastSit) <= TAKEN_AWAY) standUp(citizen, world(ship, standPlace(level, ship, session)));
             end(session, citizen, "it is no longer on its seat");
             return;
         }

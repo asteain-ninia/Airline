@@ -69,7 +69,7 @@ final class ReloadSuite {
             s.check(building.getBuildingType() == Airline.AIRFIELD.get() && building.getBuildingLevel() == 1, "type and level survived: " + building.getBuildingType().getRegistryName() + " level " + building.getBuildingLevel());
             s.check(level.getBlockEntity(airfieldPos) instanceof AirfieldBlockEntity, "the hut's block entity was read back as the mod's type");
             s.check(building.getTileEntity() != null, "the building found its block entity again");
-            s.check(Airline.PACK_NAME.equals(building.getStructurePack()) && Airline.BLUEPRINT_PATH.equals(building.getBlueprintPath()),
+            s.check(Airline.PACK_NAME.equals(building.getStructurePack()) && Airline.blueprintPath(com.asteain.airline.route.Facility.SMALL_AIRFIELD).equals(building.getBlueprintPath()),
                     "the hand-placed airfield still names the shipped blueprint, pack and path together: " + building.getStructurePack() + " / " + building.getBlueprintPath());
             ExportStockModule table = building.getFirstModuleOccurance(ExportStockModule.class);
             s.check(Integer.valueOf(1).equals(table.table().get(new ItemStorage(new ItemStack(Items.IRON_INGOT)))), "the export table kept its row (iron ingot, keep 1 stack): " + table.table().size() + " row(s)");

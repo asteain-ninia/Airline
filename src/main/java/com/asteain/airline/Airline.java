@@ -89,9 +89,8 @@ public final class Airline {
     public static final String SIMULATED_ID = "simulated";
     public static final String AIRCRAFT_NAME = "aircraft";
 
-    /** The structure pack shipped in this jar (blueprints/&lt;id&gt;/airfield/pack.json) and the hut's level 1 blueprint in it. */
+    /** The structure pack shipped in this jar (blueprints/&lt;id&gt;/airfield/pack.json). */
     public static final String PACK_NAME = "Airline";
-    public static final String BLUEPRINT_PATH = "infrastructure/airfield1.blueprint";
 
     /** The first level's blueprint of a kind of airfield (or anchorage) in this mod's pack. */
     public static String blueprintPath(com.asteain.airline.route.Facility facility) {
@@ -287,14 +286,19 @@ public final class Airline {
             if (event.getServer().getTickCount() % 100 == 0) PackPlace.mend();
         });
         NeoForge.EVENT_BUS.addListener(RouteNetwork::onNeighborNotify);
+        // What the colonies have reached with their air routes, as advancements of their owners and officers.
+        NeoForge.EVENT_BUS.addListener(com.asteain.airline.colony.Milestones::onServerTick);
         // The lines of the network for the players' maps (JourneyMap, when they have it).
         NeoForge.EVENT_BUS.addListener(com.asteain.airline.route.RouteMap::onServerTick);
         NeoForge.EVENT_BUS.addListener(com.asteain.airline.route.RouteMap::onLogin);
         NeoForge.EVENT_BUS.addListener(com.asteain.airline.route.RouteMap::onChangedDimension);
+        NeoForge.EVENT_BUS.addListener(com.asteain.airline.route.RouteMap::onRespawn);
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStartedEvent event) -> com.asteain.airline.route.RouteMap.forget());
         // The routes between colonies that players draw: a route that became open or closed is told to both colonies.
         NeoForge.EVENT_BUS.addListener(com.asteain.airline.route.ColonyRoutes::onServerTick);
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStartedEvent event) -> com.asteain.airline.route.ColonyRoutes.forget());
+        // When aircraft last landed in each colony (the taverns' visitors come with them for a while after).
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStartedEvent event) -> com.asteain.airline.colony.VisitorArrival.forget());
     }
 
     /** What the client sends to the server (the aircraft tab's requests), and what the server sends (the lines of the network, for the map). */
@@ -325,10 +329,14 @@ public final class Airline {
         event.enqueueWork(() -> {
             var voices = ModSoundEvents.CITIZEN_SOUND_EVENTS.get(ModJobs.DELIVERY_ID.getPath());
             if (voices != null) ModSoundEvents.CITIZEN_SOUND_EVENTS.putIfAbsent(JOB_NAME, voices);
-            // A deleted colony wants nothing any more.
+            // The builders put up a Create belt whole (segment by segment it breaks itself).
+            com.ldtteam.structurize.placement.handlers.placement.PlacementHandlers.add(new com.asteain.airline.flight.BeltPlacement());
+            // A deleted colony wants nothing any more, and its routes go with it.
             IMinecoloniesAPI.getInstance().getEventBus().subscribe(ColonyDeletedModEvent.class, deleted -> {
-                if (deleted.getColony().getWorld() instanceof ServerLevel level)
-                    WantLedger.get(level.getServer()).forget(WantLedger.Key.of(deleted.getColony()));
+                if (!(deleted.getColony().getWorld() instanceof ServerLevel level)) return;
+                com.asteain.airline.colony.Milestones.forget(level, deleted.getColony().getID());
+                WantLedger.get(level.getServer()).forget(WantLedger.Key.of(deleted.getColony()));
+                com.asteain.airline.route.ColonyRoutes.get(level.getServer()).forget(level, deleted.getColony().getID());
             });
         });
     }

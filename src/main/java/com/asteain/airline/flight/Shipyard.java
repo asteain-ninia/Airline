@@ -53,7 +53,9 @@ final class Shipyard {
         /** Whether what stands there is this part: the same block, and for a device the same setting of what the design names. */
         boolean is(BlockState there) {
             if (there.getBlock() != state.getBlock()) return false;
-            if (named.isEmpty() || !device()) return true;
+            // A belt between the same two shafts is the same belt whichever shaft it was begun from (laid by hand, it may
+            // run the other way round than the design has it: its start, its heading and its slope are then all the opposite).
+            if (named.isEmpty() || !device() || isBelt(there)) return true;
             for (final Property<?> property : there.getProperties()) {
                 final String wanted = named.get(property.getName());
                 // (What a device changes by itself while it works is not asked about.)
@@ -151,6 +153,135 @@ final class Shipyard {
         return missing;
     }
 
+    // ---- belts -------------------------------------------------------------------------------------------------
+
+    static boolean isBelt(BlockState state) {
+        return BELT.equals(id(state));
+    }
+
+    /** What a state has set for the property of this name ("" where it has none). */
+    static String value(BlockState state, String name) {
+        for (final Property<?> property : state.getProperties()) if (property.getName().equals(name)) return Part.name(state, property);
+        return "";
+    }
+
+    /** The next segment of a belt after this one (or before it), as Create lays belts; null at the belt's end. */
+    @Nullable
+    private static BlockPos nextOfBelt(BlockState state, BlockPos pos, boolean forward) {
+        final String part = value(state, "part"), slope = value(state, "slope");
+        final net.minecraft.core.Direction facing = net.minecraft.core.Direction.byName(value(state, "facing"));
+        if (facing == null || part.equals(forward ? "end" : "start")) return null;
+        final int step = forward ? 1 : -1;
+        if (slope.equals("vertical")) return pos.above(facing.getAxisDirection() == net.minecraft.core.Direction.AxisDirection.POSITIVE ? step : -step);
+        final BlockPos along = pos.relative(facing, step);
+        return slope.equals("upward") ? along.above(step) : slope.equals("downward") ? along.below(step) : along;
+    }
+
+    /**
+     * The whole belt that a block of a building site belongs to, from its start to its end: where each segment stands in
+     * the world and how the design has it (turned to the pad's heading). Null where {@code pos} is no belt of a site.
+     */
+    @Nullable
+    static List<Map.Entry<BlockPos, BlockState>> beltAt(ServerLevel level, BlockPos pos) {
+        final com.minecolonies.api.colony.IColony colony = com.minecolonies.api.colony.IColonyManager.getInstance().getColonyByPosFromWorld(level, pos);
+        if (colony == null) return null;
+        for (final com.minecolonies.api.colony.buildings.IBuilding building : colony.getServerBuildingManager().getBuildings().values()) {
+            if (!(building instanceof BuildingAirfield airfield)) continue;
+            final BlockPos base = airfield.pad().above();
+            if (!level.isLoaded(base) || !(level.getBlockEntity(base) instanceof AircraftBlockEntity site) || !airfield.pad().equals(site.yard) || !AircraftType.ALL.containsKey(site.type)) continue;
+            final Map<BlockPos, Part> parts = parts(level, AircraftType.of(site.type), turn(airfield.padHeading()));
+            final List<BlockPos> segments = parts == null ? null : beltOf(parts, pos.subtract(base));
+            if (segments == null) continue;
+            final List<Map.Entry<BlockPos, BlockState>> belt = new ArrayList<>();
+            for (final BlockPos segment : segments) belt.add(Map.entry(base.offset(segment), parts.get(segment).state()));
+            return belt;
+        }
+        return null;
+    }
+
+    /** The whole belt of a design that the part at {@code at} belongs to, its segments from start to end; null where that part is no belt. */
+    @Nullable
+    static List<BlockPos> beltOf(Map<BlockPos, Part> parts, BlockPos at) {
+        if (!parts.containsKey(at) || !isBelt(parts.get(at).state())) return null;
+        // Back to the belt's start, then along it to its end.
+        for (int guard = 0; guard < 64; guard++) {
+            final BlockPos before = nextOfBelt(parts.get(at).state(), at, false);
+            if (before == null) break;
+            if (!parts.containsKey(before) || !isBelt(parts.get(before).state())) return null;
+            at = before;
+        }
+        final List<BlockPos> belt = new ArrayList<>();
+        for (int guard = 0; guard < 64 && at != null; guard++) {
+            if (!parts.containsKey(at) || !isBelt(parts.get(at).state())) return null;
+            belt.add(at);
+            at = nextOfBelt(parts.get(at).state(), at, true);
+        }
+        return belt;
+    }
+
+    private static final String BELT = "create:belt", SHAFT = "create:shaft";
+    /**
+     * What a belt is put in with: the mechanical belt is an item of its own (the belt's block has none). Missing, it is
+     * counted under this item's name, so that the colony is asked for it ({@link AircraftType#keyItem}).
+     */
+    private static final String CONNECTOR = "create:belt_connector";
+
+    private static String id(BlockState state) {
+        return state.getBlock().builtInRegistryHolder().key().location().toString();
+    }
+
+    private static net.minecraft.world.item.ItemStack createItem(String name) {
+        return new net.minecraft.world.item.ItemStack(net.minecraft.core.registries.BuiltInRegistries.ITEM.get(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("create", name)));
+    }
+
+    /**
+     * A belt of an aircraft at home that does not stand is laid again whole, as the builders lay it (segment by segment
+     * it would break itself): with one mechanical belt and two shafts from the racks, a shaft that the broken belt left
+     * on an end counting as one of the two. While the racks do not have all of it nothing is put in, and what is missing
+     * is written to {@code lacks}.
+     *
+     * @return how many blocks were put right
+     */
+    private static int relay(ServerLevel level, AircraftBlockEntity be, Craft c, Map<BlockPos, Part> parts, List<BlockPos> belt,
+                             @Nullable net.neoforged.neoforge.items.IItemHandler racks, @Nullable net.neoforged.neoforge.items.IItemHandler store, Map<String, Integer> lacks) {
+        int standing = 0;
+        for (final BlockPos segment : belt) if (isBelt(level.getBlockState(c.inShip(segment)))) standing++;
+        if (standing == belt.size()) return 0;
+        if (standing > 0) {
+            // It is falling apart this moment: looked at again when it is gone. (Counted under the belt's block, which
+            // stands for no item: nothing is asked for while it falls.)
+            lacks.merge(BELT, 1, Integer::sum);
+            return 0;
+        }
+        int shafts = 2;
+        for (final BlockPos end : List.of(belt.get(0), belt.get(belt.size() - 1))) if (SHAFT.equals(id(level.getBlockState(c.inShip(end))))) shafts--;
+        final net.minecraft.world.item.ItemStack connector = createItem(CONNECTOR.substring(CONNECTOR.indexOf(':') + 1)), shaft = createItem("shaft");
+        final boolean noConnector = count(racks, connector) < 1;
+        final int shaftsShort = Math.max(0, shafts - count(racks, shaft));
+        if (noConnector) lacks.merge(CONNECTOR, 1, Integer::sum);
+        if (shaftsShort > 0) lacks.merge(SHAFT, shaftsShort, Integer::sum);
+        if (noConnector || shaftsShort > 0) return 0;
+        take(racks, connector);
+        for (int i = 0; i < shafts; i++) take(racks, shaft);
+        for (final BlockPos segment : belt) {
+            final BlockPos at = c.inShip(segment);
+            final BlockState there = level.getBlockState(at);
+            if (there.isAir()) continue;
+            // (A shaft on an end goes into the belt; anything else that stands in the belt's way comes back as the block it is.)
+            if (!SHAFT.equals(id(there))) keep(level, be, store, new net.minecraft.world.item.ItemStack(there.getBlock().asItem()));
+            level.removeBlock(at, false);
+        }
+        for (final BlockPos segment : belt) level.setBlock(c.inShip(segment), parts.get(segment).state(), 3);
+        return belt.size();
+    }
+
+    /** How many of an item the racks hold. */
+    private static int count(@Nullable net.neoforged.neoforge.items.IItemHandler from, net.minecraft.world.item.ItemStack need) {
+        int count = 0;
+        if (from != null) for (int slot = 0; slot < from.getSlots(); slot++) if (AircraftType.fits(from.getStackInSlot(slot), need)) count += from.getStackInSlot(slot).getCount();
+        return count;
+    }
+
     // ---- keeping an aircraft as it was built --------------------------------------------------------------------
 
     /**
@@ -158,7 +289,7 @@ final class Shipyard {
      * the airfield built them; what was changed is put right when it lands). Inside the
      * outline of the design: a block the design does not have there is taken out (what it gives goes to the airfield's
      * import store), a device that was turned is turned back, and a block that is missing is put in again with one from
-     * the airfield's racks. What the racks do not have is remembered in {@link AircraftBlockEntity#lacks}: an aircraft
+     * the airfield's racks (a belt whole, see {@link #relay}). What the racks do not have is remembered in {@link AircraftBlockEntity#lacks}: an aircraft
      * that lacks a part does not fly.
      *
      * @return how many blocks were put right, and how many were taken out
@@ -185,6 +316,12 @@ final class Shipyard {
             if (part.equals(BlockPos.ZERO)) continue;
             final Part wanted = parts.get(part);
             BlockState there = level.getBlockState(at);
+            if (wanted != null && isBelt(wanted.state())) {
+                // A belt is one thing: looked at whole, where its first segment is.
+                final List<BlockPos> belt = beltOf(parts, part);
+                if (belt != null && belt.get(0).equals(part)) restored += relay(level, be, c, parts, belt, racks, store, lacks);
+                continue;
+            }
             if (wanted != null && wanted.is(there)) continue;
             // A propeller's hub and sails, while its bearing turns them, are no blocks of the ship: their places stay empty.
             if (wanted != null && there.isAir() && c.type.moving().contains(part)) continue;

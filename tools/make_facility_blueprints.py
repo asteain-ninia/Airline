@@ -1,16 +1,13 @@
 """中型飛行場・大型飛行場・泊地の設計図(Structurize の .blueprint)を、ゲームを起動せずに作る。
 
-小型飛行場(tools/make_blueprint.py)と同じ作り方(2026-10-15 のご指示「小型飛行場の時と同じ方法で」)。見た目は
-MineColonies の Original パックに似合うもの(2026-10-14 のご裁定 7「完全新規デザインで。Minecolonies Originalに似合うように」)。
+小型飛行場(tools/make_blueprint.py)と同じ作り方。見た目は、新しく起こした形で、MineColonies の Original パックに似合うもの。
 材料の移り方は、Original パックの大きめの建物(町役場、倉庫、兵舎、大学など)のレベル 1〜5 を読んで合わせた:
 
     レベル 1: オークの板と原木、丸石。柵の窓、壁の松明、丸石の階段の軒。
     レベル 2: 窓がガラス板に、軒が石レンガの階段に、松明がランタンに。2 つ目の台ができる。
     レベル 3: トウヒと瓦屋根、石レンガ。 レベル 4: ダークオークと木組み。 レベル 5: レンガと、皮をはいだダークオーク。
 
-いまは、レベル 1 だけを見ていただく段階(2026-10-15)。レベル 2〜5 は、材料を替えただけの下書き。
-
-形の約束(コードの Facility.java と ColonyPatchServer/design/classes-2026-10-14/facility-design-brief.md。小屋を回していない向きで、北が -z):
+形の約束(コードの route/Facility.java の注記と同じ。小屋を回していない向きで、北が -z):
 - 台 1 の床の中心は、小屋から 東へ 1、下へ 1、北へ (h + 8)。台 2(レベル 2 から)は、台 1 から東へ (2h + 5)。h は台の半分の幅。
 - 台の上の竪穴: 中心から水平に R 以内は、床から 2 段め以上に何も置かない。建物は床から 8 段めまで。
 - 敷地と小屋の位置は、どのレベルも同じ(レベルは改築)。
@@ -23,11 +20,11 @@ MineColonies の Original パックに似合うもの(2026-10-14 のご裁定 7�
     │  建物(小屋ブロックはこの中) │        中型: 管制所と両脇の荷置き場 / 大型: 長い荷役場 / 泊地: 詰め所だけ
     └─────────────────────────────┘
 
-連結器(Create Aeronautics に同梱の Simulated の `simulated:docking_connector`): 中型飛行場は台の床に(上向き)、大型飛行場と泊地は
-台の上の左右に(台の中心を向く)。位置は下の CONNECTORS の数字(泊地は桟橋の縁)。泊地の連結器は、内側の床の上のレバーで、いつも伸ばしておく(2026-10-18)。ほかは、まだ通電なし。
+連結器(Create Aeronautics に同梱の Simulated の `simulated:docking_connector`): 中型飛行場は発着場の床の穴の底に(上向き。下の PIT)、
+泊地は桟橋の縁に(機体の舷を向く。下の CONNECTORS)。どちらも、いつも伸ばしておく。大型飛行場には置かない(どの機体の連結器とも届かない)。
 
 使い方: python tools/make_facility_blueprints.py [施設 ...] [--levels 1,2,...] [--show]
-施設は mediumairfield、largeairfield、anchorage(書かなければ 3 つとも)。design() は、レビュー用のビューアーも読む。
+施設は mediumairfield、largeairfield、anchorage、anchoragestone(書かなければ全部)。
 """
 import math
 import os

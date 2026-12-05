@@ -8,12 +8,12 @@ runFlight の場面の名前(trip、far、cargo など。reopen で始まる場�
 
 途中で 1 本が落ちても、次へ進む(reopen の続きの場面だけは、前が落ちたら飛ばす)。
 
-項目に ships と書くと、市民が船の上を歩く・席に座る試験(SHIPS の並び。2026-11-05 に ColonyPatchServer から移した)。
+項目に ships と書くと、市民が船の上を歩く・席に座る試験(SHIPS の並び)。
 項目に all と書くと、全部の場面(ALL の並び。ships を含む。普通の速さで 3 時間あまり)。
 --part 2/3 を付けると、並びを 3 つに分けた 2 つめだけを回す(掛かる時間の見込みが釣り合うように分ける。reopen の続きの場面と、runAirfield の続きの 2 つは分けない)。
 分けて別の時に回すときや、2 つの写しで同時に回すとき(tools/run_split.py)に。
 
---sprint を付けると、サーバーが刻みを追いつく限り速く進める(早回し。2026-10-15)。場面の中で起きることは刻みの数で決まるので
+--sprint を付けると、サーバーが刻みを追いつく限り速く進める(早回し)。場面の中で起きることは刻みの数で決まるので
 同じだが、地形の読み込みや MineColonies の道探しは刻みと別に進むので、早回しではそれを待つ刻みが増える。
 そのため試験の待ちは、刻みの数に加えて、普通の速さなら掛かる時間も過ぎるまで諦めない(Script.pastInRealTime)。
 reopen の場面(サーバーを止めて開き直す)は、--sprint でも普通の速さで回る(早回しのまま止めると、止める途中で回り続けて終わらないことがあった)。
@@ -34,7 +34,7 @@ for _task in SHIPS:
 # 全部の場面(2026-10-15 の c120m の並びに、設計図から建てる場面 facilities を足した)。中型機の場面は、中型機 stratus で飛ばす
 # (それまでは、こかぜに中型の印を付けただけの代役 ColonyPatchServer/design/classes-2026-10-14/kokaze_medium.json)。
 ALL = (["classes@stratus", "facilities@stratus", "items", "runNetwork", "runAirfield", "runAirfieldReload", "runAirfieldRemoved",
-        "yard", "trip", "ceiling", "direct", "three", "traffic", "detour", "cargo", "carry", "tour", "routes", "far", "faults", "crash", "ground", "lost", "hindered", "fuel", "fetch",
+        "yard", "belts", "milestones", "trip", "night", "ceiling", "direct", "three", "traffic", "detour", "cargo", "carry", "tour", "routes", "far", "faults", "crash", "ground", "lost", "hindered", "fuel", "fetch",
         "reopen1", "reopen2", "reopen3", "reopenc1", "reopenc2", "reopenc3", "reopenc4"] + SHIPS)
 # (原型・白帆型で飛ばす場面は、2 つの型を外したので無くした。2026-10-19)
 

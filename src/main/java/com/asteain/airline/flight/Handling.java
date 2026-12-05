@@ -5,7 +5,6 @@ import com.asteain.airline.flight.FlightController.Runtime;
 import com.asteain.airline.ledger.WantLedger;
 import com.asteain.airline.route.RouteNetwork;
 import com.asteain.airline.boarding.Boarding;
-import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.entity.ai.statemachine.AIEventTarget;
 import com.minecolonies.api.entity.ai.statemachine.states.AIBlockingEventType;
@@ -174,25 +173,33 @@ final class Handling {
         final BuildingAirfield here = be.at == null ? null : Cargo.airfieldAt(level, be.at);
         final IItemHandler hands = FlightController.pilot(level, be) instanceof AbstractEntityCitizen citizen ? citizen.getInventoryCitizen() : null;
         for (int tries = 0; tries < 2 && be.carryCount > 0; tries++) putDown(level, be, rt, here, hands);
-        if (be.carryCount > 0) {
-            // Neither end takes it: it no longer counts as cargo of this flight and is laid down at the pilot's feet
-            // (kept in the pilot's pockets it would fill them up, and a pilot with full pockets carries nothing).
-            final Flow of = Flow.of(be.carryFlow);
-            final Item item = Cargo.item(be.carryItem);
-            if (of != null && of != Flow.CLEAR_OUT) forget(level, be, of, item, be.carryCount);
-            if (hands != null && FlightController.pilot(level, be) instanceof Mob pilot) {
-                int left = Math.min(be.carryCount, Cargo.count(hands, item));
-                for (int slot = 0; slot < hands.getSlots() && left > 0; slot++) {
-                    if (!hands.getStackInSlot(slot).is(item)) continue;
-                    final net.minecraft.world.item.ItemStack out = hands.extractItem(slot, left, false);
-                    left -= out.getCount();
-                    net.minecraft.world.Containers.dropItemStack(level, pilot.getX(), pilot.getY(), pilot.getZ(), out);
-                }
-            }
-            LOGGER.warn("[Airline/flight] {} x {} were laid down at the pilot's feet: neither the airfield nor the hold had room when the flight ended.", be.carryCount, be.carryItem);
-            clear(be);
-        }
+        // Neither end takes it.
+        if (be.carryCount > 0) layDown(level, be);
         release(rt);
+    }
+
+    /**
+     * What the pilot holds for the aircraft no longer counts as cargo of its flight and is laid down at the pilot's feet
+     * (kept in the pilot's pockets it would fill them up, and a pilot with full pockets carries nothing): when a flight ends
+     * and neither end takes it, and when the aircraft's block is gone.
+     */
+    static void layDown(ServerLevel level, AircraftBlockEntity be) {
+        final Flow of = Flow.of(be.carryFlow);
+        final Item item = Cargo.item(be.carryItem);
+        if (of != null && of != Flow.CLEAR_OUT) forget(level, be, of, item, be.carryCount);
+        if (FlightController.pilot(level, be) instanceof AbstractEntityCitizen pilot) {
+            final IItemHandler hands = pilot.getInventoryCitizen();
+            int left = Math.min(be.carryCount, Cargo.count(hands, item));
+            for (int slot = 0; slot < hands.getSlots() && left > 0; slot++) {
+                if (!hands.getStackInSlot(slot).is(item)) continue;
+                final net.minecraft.world.item.ItemStack out = hands.extractItem(slot, left, false);
+                left -= out.getCount();
+                net.minecraft.world.Containers.dropItemStack(level, pilot.getX(), pilot.getY(), pilot.getZ(), out);
+            }
+        }
+        LOGGER.warn("[Airline/flight] {} x {} were laid down at the pilot's feet: the flight ended (or its aircraft is gone) with them in the pilot's hands.", be.carryCount, be.carryItem);
+        clear(be);
+        be.setChanged();
     }
 
     /** What the pilot's cargo handling has done since the aircraft was loaded: walks that ended with goods put down, and walks given up. */
@@ -211,9 +218,11 @@ final class Handling {
             rt.waitLooks = 0;
             return false;
         }
-        // There is something to carry: the pilot is needed.
+        // There is something to carry: the pilot is needed. One that another aircraft has on its way (seated there, or at
+        // work there) is not this one's to call off its seat: it is waited for.
         Mob mob = FlightController.pilot(level, be);
-        if (mob == null && be.at.equals(be.home) && here != null) mob = adopt(be, here);
+        if (mob != null && FlightController.onItsWay(level, mob, be)) mob = null;
+        if (mob == null && be.at.equals(be.home) && here != null) mob = adopt(level, be, here);
         if (!(mob instanceof AbstractEntityCitizen citizen)) return waiting(be, rt, "flight.note.nobody_carries");
         final Boarding.State state = Boarding.state(citizen);
         if (state != Boarding.State.NONE) {
@@ -359,16 +368,14 @@ final class Handling {
         return true;
     }
 
-    /** At home a pilot that is gone for good is replaced by whoever works at the airfield now. */
+    /** At home a pilot that is gone for good is replaced by one of the airfield's pilots that no other aircraft has on its way. */
     @Nullable
-    private static Mob adopt(AircraftBlockEntity be, BuildingAirfield here) {
-        for (final ICitizenData citizen : here.getAllAssignedCitizen()) {
-            if (citizen.getEntity().isEmpty() || !citizen.getEntity().get().isAlive()) continue;
-            FlightController.setPilot(be, citizen.getEntity().get());
-            be.setChanged();
-            return citizen.getEntity().get();
-        }
-        return null;
+    private static Mob adopt(ServerLevel level, AircraftBlockEntity be, BuildingAirfield here) {
+        final Mob pilot = Cargo.freePilot(level, here, be);
+        if (pilot == null) return null;
+        FlightController.setPilot(be, pilot);
+        be.setChanged();
+        return pilot;
     }
 
     // ---- walking ------------------------------------------------------------------------------------------

@@ -177,9 +177,9 @@ public final class WantLedger extends SavedData {
         if (changed) setDirty();
     }
 
-    /** What one colony wants of the item: its manual entry plus its automatic one. */
+    /** What one colony wants of the item: its manual entry plus its automatic one (no more than an int holds). */
     public int wanted(Key key, Item item) {
-        return amount(manual, key, item) + amount(automatic, key, item);
+        return (int) Math.min(Integer.MAX_VALUE, (long) amount(manual, key, item) + amount(automatic, key, item));
     }
 
     public int wantedAutomatically(Key key, Item item) {

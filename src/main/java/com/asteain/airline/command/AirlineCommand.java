@@ -9,7 +9,6 @@ import com.asteain.airline.flight.Timetable;
 import com.asteain.airline.ledger.WantLedger;
 import com.asteain.airline.route.RouteNetwork;
 import com.asteain.airline.route.RouteRules;
-import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -24,7 +23,7 @@ import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
 import net.minecraft.commands.arguments.item.ItemArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.entity.Mob;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 
@@ -103,7 +102,8 @@ public final class AirlineCommand {
                         .then(Commands.literal("designs").executes(AirlineCommand::aircraftDesigns))
                         .then(Commands.literal("list").executes(AirlineCommand::aircraftList))
                         .then(Commands.literal("clear").executes(AirlineCommand::aircraftClear))
-                        .then(Commands.literal("forget").then(Commands.argument(COLONY, IntegerArgumentType.integer(1)).executes(AirlineCommand::aircraftForget))))
+                        .then(Commands.literal("forget").executes(ctx -> answer(ctx, Flights.forgetHomeless(ctx.getSource().getLevel())))
+                                .then(Commands.argument(COLONY, IntegerArgumentType.integer(1)).executes(AirlineCommand::aircraftForget))))
                 // The design tools (a world whose server config switches them on): bring out a design's aircraft to be
                 // changed by hand, take the result in as a design file, take the mark off.
                 .then(Commands.literal("design")
@@ -126,18 +126,55 @@ public final class AirlineCommand {
 
     // ---- aircraft and flights -----------------------------------------------------------------------------
 
-    /** The colony's first airfield, or null (with a message). */
-    private static BuildingAirfield airfield(CommandContext<CommandSourceStack> ctx, String argument) {
+    /*
+     * Which of a colony's places a command works on, by what it does:
+     * - a new aircraft (aircraft spawn, design start): the colony's first airfield (anchorages build no aircraft);
+     * - the aircraft there are (flight cancel, aircraft forget, design capture and end): those whose home is any of the
+     *   colony's places, airfields and anchorages (the medium and large aircraft have their homes at anchorages);
+     * - a flight (flight send, round): from the place where one of the colony's aircraft stands, airfields first; to
+     *   whichever place of the other colony takes the aircraft's class.
+     */
+
+    /** The colony named by the argument, or null (with a message). */
+    @org.jetbrains.annotations.Nullable
+    private static IColony colonyOf(CommandContext<CommandSourceStack> ctx, String argument) {
         final int id = IntegerArgumentType.getInteger(ctx, argument);
         final IColony colony = IColonyManager.getInstance().getColonyByDimension(id, ctx.getSource().getLevel().dimension());
-        if (colony == null) {
-            ctx.getSource().sendFailure(Component.translatable(KEY + "no_colony", id));
-            return null;
-        }
+        if (colony == null) ctx.getSource().sendFailure(Component.translatable(KEY + "no_colony", id));
+        return colony;
+    }
+
+    /** All of the colony's places (airfields of every size and anchorages, built or not), airfields first; empty with a message. */
+    private static List<BuildingAirfield> places(CommandContext<CommandSourceStack> ctx, IColony colony) {
+        final List<BuildingAirfield> all = new java.util.ArrayList<>();
         for (final IBuilding building : colony.getServerBuildingManager().getBuildings().values())
-            if (building instanceof BuildingAirfield airfield) return airfield;
-        ctx.getSource().sendFailure(Component.translatable(KEY + "no_airfield", colony.getName()));
+            if (building instanceof BuildingAirfield place) all.add(place);
+        all.sort(java.util.Comparator.comparingInt(place -> place.facility().airfield() ? 0 : 1));
+        if (all.isEmpty()) ctx.getSource().sendFailure(Component.translatable(KEY + "no_airfield", colony.getName()));
+        return all;
+    }
+
+    /** The colony's first airfield (not an anchorage), or null (with a message). */
+    private static BuildingAirfield airfield(CommandContext<CommandSourceStack> ctx, String argument) {
+        final IColony colony = colonyOf(ctx, argument);
+        if (colony == null) return null;
+        final List<BuildingAirfield> places = places(ctx, colony);
+        for (final BuildingAirfield place : places) if (place.facility().airfield()) return place;
+        if (!places.isEmpty()) ctx.getSource().sendFailure(Component.translatable(KEY + "no_airfield", colony.getName()));
         return null;
+    }
+
+    /** The loaded aircraft whose home is one of the colony's places; null when the colony is not found (with a message). */
+    @org.jetbrains.annotations.Nullable
+    private static List<AircraftBlockEntity> homeAircraft(CommandContext<CommandSourceStack> ctx) {
+        final IColony colony = colonyOf(ctx, COLONY);
+        if (colony == null) return null;
+        final List<AircraftBlockEntity> found = new java.util.ArrayList<>();
+        for (final BuildingAirfield place : places(ctx, colony)) {
+            final AircraftBlockEntity aircraft = Flights.homeAircraft(ctx.getSource().getLevel(), place.pad());
+            if (aircraft != null) found.add(aircraft);
+        }
+        return found;
     }
 
     private static int answer(CommandContext<CommandSourceStack> ctx, Flights.Answer answer) {
@@ -166,22 +203,27 @@ public final class AirlineCommand {
         return answer(ctx, new Flights.Answer(true, "design.started", aircraft.type));
     }
 
+    /**
+     * The colony's aircraft that is being changed by hand (design start marks one); when none is marked, its only aircraft.
+     * More than one to choose from: the answer says so (as flight cancel does with more than one flight).
+     */
     private static int designCapture(CommandContext<CommandSourceStack> ctx) {
         if (!com.asteain.airline.flight.DesignTools.enabled()) return answer(ctx, new Flights.Answer(false, "design.off"));
-        final BuildingAirfield airfield = airfield(ctx, COLONY);
-        if (airfield == null) return 0;
-        final AircraftBlockEntity aircraft = Flights.homeAircraft(ctx.getSource().getLevel(), airfield.pad());
-        if (aircraft == null) return answer(ctx, new Flights.Answer(false, "flight.no_aircraft"));
-        return answer(ctx, Flights.designCapture(ctx.getSource().getLevel(), aircraft, com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, NAME)));
+        final List<AircraftBlockEntity> all = homeAircraft(ctx);
+        if (all == null) return 0;
+        final List<AircraftBlockEntity> marked = all.stream().filter(aircraft -> aircraft.modifying).toList(), choose = marked.isEmpty() ? all : marked;
+        if (choose.isEmpty()) return answer(ctx, new Flights.Answer(false, "flight.no_aircraft"));
+        if (choose.size() > 1) return answer(ctx, new Flights.Answer(false, "design.which", choose.size()));
+        return answer(ctx, Flights.designCapture(ctx.getSource().getLevel(), choose.get(0), com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, NAME)));
     }
 
+    /** Takes the mark off every aircraft of the colony that is being changed by hand. */
     private static int designEnd(CommandContext<CommandSourceStack> ctx) {
         if (!com.asteain.airline.flight.DesignTools.enabled()) return answer(ctx, new Flights.Answer(false, "design.off"));
-        final BuildingAirfield airfield = airfield(ctx, COLONY);
-        if (airfield == null) return 0;
-        final AircraftBlockEntity aircraft = Flights.homeAircraft(ctx.getSource().getLevel(), airfield.pad());
-        if (aircraft == null) return answer(ctx, new Flights.Answer(false, "flight.no_aircraft"));
-        Flights.modifying(aircraft, false);
+        final List<AircraftBlockEntity> all = homeAircraft(ctx);
+        if (all == null) return 0;
+        if (all.isEmpty()) return answer(ctx, new Flights.Answer(false, "flight.no_aircraft"));
+        for (final AircraftBlockEntity aircraft : all) if (aircraft.modifying) Flights.modifying(aircraft, false);
         return answer(ctx, new Flights.Answer(true, "design.ended"));
     }
 
@@ -201,7 +243,7 @@ public final class AirlineCommand {
         if (all.isEmpty()) ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.none"), false);
         for (final AircraftBlockEntity aircraft : all) {
             final String where = aircraft.at == null ? "-" : at(aircraft.at), home = aircraft.home == null ? "-" : at(aircraft.home);
-            ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.line", aircraft.type, home, where, aircraft.phase.name(), aircraft.note), false);
+            ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.line", aircraft.type, home, where, aircraft.phase.name(), aircraft.noteText()), false);
         }
         return all.size();
     }
@@ -214,14 +256,29 @@ public final class AirlineCommand {
         return answer(ctx, Flights.clear(ctx.getSource().getLevel(), ctx.getSource().getPlayer()));
     }
 
+    /** The aircraft whose homes are the colony's places (airfields and anchorages) and that are not loaded now. */
     private static int aircraftForget(CommandContext<CommandSourceStack> ctx) {
-        final BuildingAirfield airfield = airfield(ctx, COLONY);
-        return airfield == null ? 0 : answer(ctx, Flights.forget(ctx.getSource().getLevel(), airfield.pad()));
+        final IColony colony = colonyOf(ctx, COLONY);
+        if (colony == null) return 0;
+        final List<BlockPos> homes = places(ctx, colony).stream().map(BuildingAirfield::pad).toList();
+        return homes.isEmpty() ? 0 : answer(ctx, Flights.forget(ctx.getSource().getLevel(), homes));
     }
 
+    /**
+     * Calls off the flights of the aircraft whose homes are the colony's places (airfields and anchorages): every one, each
+     * answered on its own. With none under way, the answer says why.
+     */
     private static int flightCancel(CommandContext<CommandSourceStack> ctx) {
-        final BuildingAirfield airfield = airfield(ctx, COLONY);
-        return airfield == null ? 0 : answer(ctx, Flights.cancel(ctx.getSource().getLevel(), airfield.pad()));
+        final IColony colony = colonyOf(ctx, COLONY);
+        if (colony == null) return 0;
+        final List<Flights.Answer> answers = new java.util.ArrayList<>();
+        for (final BuildingAirfield place : places(ctx, colony)) answers.add(Flights.cancel(ctx.getSource().getLevel(), place.pad()));
+        if (answers.isEmpty()) return 0;
+        // Each flight that was under way is answered; "no flight" is said only when there was none at all.
+        final List<Flights.Answer> told = answers.stream().filter(said -> !said.key().equals("flight.cancel.none")).toList();
+        int done = 0;
+        for (final Flights.Answer said : told.isEmpty() ? answers.subList(0, 1) : told) done += answer(ctx, said);
+        return done;
     }
 
     /** The flights under way (where from, where to, what is in the manifest, what the aircraft is doing) and the last flights. */
@@ -229,7 +286,7 @@ public final class AirlineCommand {
         for (final AircraftBlockEntity aircraft : Flights.aircraft(ctx.getSource().getLevel())) {
             final String from = aircraft.origin == null ? "-" : at(aircraft.origin), to = aircraft.destination == null ? "-" : at(aircraft.destination);
             final String goods = aircraft.manifest.isEmpty() && aircraft.returnManifest.isEmpty() ? "-" : aircraft.manifest + " / " + aircraft.returnManifest;
-            ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.status", aircraft.phase.name(), from, to, goods, aircraft.note), false);
+            ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.status", aircraft.phase.name(), from, to, goods, aircraft.noteText()), false);
             ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.status.fuel", Flights.fuelMinutes(aircraft)), false);
             // Where the goods are: what really lies in the hold (the lists above are what the flight was meant to carry).
             final Map<Item, Integer> hold = Flights.holdContents(aircraft);
@@ -254,17 +311,26 @@ public final class AirlineCommand {
         return history.size();
     }
 
+    /**
+     * A flight from the colony {@code COLONY} to the colony {@code DESTINATION}: by the aircraft that stands at one of the
+     * first colony's places (an airfield's pads first, then anchorages), to whichever built place of the other colony takes
+     * its class (see {@link Flights#sendToColony}). The pilot is the aircraft's own, or one of its airfield's that is free.
+     */
     private static int flightSend(CommandContext<CommandSourceStack> ctx, boolean round) {
-        final BuildingAirfield from = airfield(ctx, COLONY), to = from == null ? null : airfield(ctx, DESTINATION);
-        if (from == null || to == null) return 0;
-        if (to.getBuildingLevel() < 1) return answer(ctx, new Flights.Answer(false, "flight.not_built"));
-        from.registerPad();
-        to.registerPad();
-        Mob pilot = null;
-        for (final ICitizenData citizen : from.getAllAssignedCitizen()) {
-            if (citizen.getEntity().isPresent()) pilot = citizen.getEntity().get();
+        final ServerLevel level = ctx.getSource().getLevel();
+        final IColony fromColony = colonyOf(ctx, COLONY), toColony = fromColony == null ? null : colonyOf(ctx, DESTINATION);
+        if (fromColony == null || toColony == null) return 0;
+        final List<BuildingAirfield> from = places(ctx, fromColony), to = places(ctx, toColony);
+        if (from.isEmpty() || to.isEmpty()) return 0;
+        if (to.stream().noneMatch(place -> place.getBuildingLevel() >= 1)) return answer(ctx, new Flights.Answer(false, "flight.not_built"));
+        for (final BuildingAirfield place : from) place.registerPad();
+        for (final BuildingAirfield place : to) place.registerPad();
+        BlockPos standing = null;
+        for (final BuildingAirfield place : from) {
+            for (final BlockPos pad : place.pads()) if (standing == null && Flights.aircraft(level).stream().anyMatch(aircraft -> pad.equals(aircraft.at))) standing = pad;
         }
-        return answer(ctx, Flights.send(ctx.getSource().getLevel(), from.pad(), to.pad(), round, pilot));
+        // (None standing: the first airfield's pad is named, and the answer says that no aircraft is there.)
+        return answer(ctx, Flights.sendToColony(level, standing != null ? standing : from.get(0).pad(), toColony.getID(), round));
     }
 
     // ---- the air network ----------------------------------------------------------------------------------
