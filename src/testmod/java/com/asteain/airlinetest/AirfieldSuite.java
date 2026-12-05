@@ -340,7 +340,8 @@ final class AirfieldSuite {
             WantLedger.Key self = WantLedger.Key.of(colony[0]);
             IToken<?> unmet = hall[0].createRequest(new Stack(new ItemStack(Items.DIAMOND), 7, 7), true);
             table[0].onColonyTick(colony[0]);
-            s.check(ledger.wantedAutomatically(self, Items.DIAMOND) == 0, "a request that is still being retried is not a want yet (held by " + requests.getResolverForRequest(unmet).getClass().getSimpleName() + ")");
+            s.check(requests.getResolverForRequest(unmet) == requests.getRetryingRequestResolver() &&ledger.wantedAutomatically(self, Items.DIAMOND) == 7,
+                    "a request that is still being retried is already a want (held by " + requests.getResolverForRequest(unmet).getClass().getSimpleName() + ")");
             // The retry queue gives a request to the player after three tries; the colony is not active here, so run its clock by hand.
             int rounds = 0;
             while (rounds < 8000 && !(requests.getResolverForRequest(unmet) instanceof IPlayerRequestResolver)) { requests.tick(); rounds++; }

@@ -137,6 +137,7 @@ final class FlightController {
         boolean dropPending;
         /** Ticks of the drop so far without the ship going down at all (a lever that still holds it: the slow descent takes over). */
         int dropStill;
+        double dropLowest;
         /** The phase last seen by fly() and the age it began at: each phase's length goes to the log (a return took twice as long as the way out, and the log could not say where). */
         Phase seenPhase;
         int seenSince;
@@ -759,6 +760,12 @@ final class FlightController {
         final Autopilot ap = rt.pilot;
         final RouteNetwork net = RouteNetwork.get(level);
         rt.age++;
+        // How long each step of a flight took, on the ground as well (seen once a step has ended).
+        if (be.phase != rt.seenPhase) {
+            if (rt.seenPhase != null) LOGGER.atLevel(STEPS).log("[Airline/flight] {} took {} s; now {}.", rt.seenPhase, String.format("%.1f", (rt.age - rt.seenSince) / 20.0), be.phase);
+            rt.seenPhase = be.phase;
+            rt.seenSince = rt.age;
+        }
         // Every engine is set going again as a source of rotation once the ship has been loaded (and once more a moment
         // later, when its land is surely there). An engine that was saved while it burnt is read back burning, but not as
         // a source in the turning network: it burnt and nothing turned (seen with koeda after a restart in the air).
@@ -1018,9 +1025,11 @@ final class FlightController {
             if (!descending) plan.then(over, Math.round(c.type.alignSeconds * 20.0));
             final double rest = be.destination.getY() + 1 + be.restOffset;
             final double down = Math.max(0, at.y - rest);
-            final boolean drop = rt.pilot.dropping() || ((!descending || rt.dropPending) && down > c.type.dropUntil);
+            // Dropped only onto a pad (at an anchorage it is let down slowly to the pier's height).
+            final boolean drop = rt.pilot.dropping()
+                    || (c.type.dropDrop > 0 && !airborne(net, be.destination) && (!descending || rt.dropPending) && down > c.type.dropUntil);
             final double seconds;
-            if (c.type.dropDrop > 0 && drop) {
+            if (drop) {
                 // Dropped to where the hot air is let back, sinking on to the drop's last height while it comes, then the
                 // last blocks lowered as without a drop.
                 final double speed = Math.max(0.1, c.type.dropSpeed), last = Math.min(down, c.type.dropUntil);
@@ -1515,11 +1524,6 @@ final class FlightController {
         final Autopilot ap = rt.pilot;
         final boolean decide = rt.age % c.type.period == 0;
         if (decide) c.dialToAir();
-        if (be.phase != rt.seenPhase) {
-            if (rt.seenPhase != null) LOGGER.atLevel(STEPS).log("[Airline/flight] {} took {} s; now {}.", rt.seenPhase, String.format("%.1f", (rt.age - rt.seenSince) / 20.0), be.phase);
-            rt.seenPhase = be.phase;
-            rt.seenSince = rt.age;
-        }
         if (be.phase != Phase.CLIMB && be.phase != Phase.ALTITUDE) {
             rt.climbBest = Double.NEGATIVE_INFINITY;
             rt.climbStuck = 0;
@@ -1641,6 +1645,8 @@ final class FlightController {
                 if (ap.placed || ++be.timer > 900) {
                     final Vec3 middle = Vec3.atBottomCenterOf(berthBlock(c.level, net, be.destination, c.type).below());
                     if (rt.placeStep == 0) {
+                        // Not placed in time: it stays over the pad longer than planned, and the others are told.
+                        if (!ap.placed) replan(be, rt, 0);
                         placeAlong(be, rt, middle);
                         break;
                     }
@@ -1665,6 +1671,8 @@ final class FlightController {
                         // instead of leaving by the old plan and stopping in the air: c139 traffic).
                         replan(be, rt, 0);
                     } else {
+                        // Read before placeAt below, which starts a new placing and clears it.
+                        final boolean inPlace = ap.placed;
                         if (onPad && ap.placed && Math.abs(off) <= ap.placeWithin) {
                             LOGGER.atLevel(STEPS).log("[Airline/flight] the aircraft is within {} blocks across the middle of the pad: no further placing across.", ap.placeWithin);
                         }
@@ -1675,7 +1683,11 @@ final class FlightController {
                         // heavy stratus drifted a block off the pier during its long descent and did not dock).
                         ap.placeWithin = c.type.placeWithin;
                         be.phase = Phase.DESCEND;
-                        rt.dropPending = c.type.dropDrop > 0;
+                        // Dropped only onto a pad, and only when it is in place: at an anchorage the aircraft settles at the
+                        // pier's height and is held there, and one that was not placed in time is let down slowly.
+                        rt.dropPending = c.type.dropDrop > 0 && onPad && inPlace;
+                        // The plan counted on a drop onto a pad: told at once when there is none (else at the drop's start).
+                        if (!rt.dropPending) replan(be, rt, 0);
                         rt.still = 0;
                     }
                 }
@@ -1685,17 +1697,27 @@ final class FlightController {
                 // At an anchorage there is no floor to come down onto: the aircraft is brought to rest at the pier's height
                 // and held there (and fixed, as on a pad), the controller kept on.
                 final boolean held = airborne(net, be.destination);
+                // Settling at the pier's height and joining the pier take longer than any estimate (80 s measured against 35 s
+                // planned for stratus): the plan is made again from where it is until it has docked, so the others keep away.
+                if (held && rt.age % 40 == 0) replan(be, rt, 0);
                 if (rt.dropPending) {
                     rt.dropPending = false;
                     if (ap.shouldDrop(rest)) {
                         final int lever = ap.startDrop();
                         rt.dropStill = 0;
+                        rt.dropLowest = c.pos().y;
                         LOGGER.atLevel(STEPS).log("[Airline/flight] dropping toward {} with the burner lever at {}.", be.destination, lever);
                     }
                     replan(be, rt, 0);
                 }
                 if (ap.dropping()) {
-                    rt.dropStill = c.vel().y < -0.2 ? 0 : rt.dropStill + 1;
+                    // Given up when it has not come half a block lower for a while (by its height, not by a moment's speed).
+                    if (c.pos().y < rt.dropLowest - 0.5) {
+                        rt.dropLowest = c.pos().y;
+                        rt.dropStill = 0;
+                    } else {
+                        rt.dropStill++;
+                    }
                     if (!ap.shouldDrop(rest) || rt.dropStill > DROP_STILL_TICKS) {
                         ap.endDrop(held ? rest : rest - 0.4);
                         LOGGER.atLevel(STEPS).log("[Airline/flight] slow descent toward {} begins {} blocks above rest at {} blocks per second down.",
@@ -1719,7 +1741,8 @@ final class FlightController {
                     note(be, "the connectors did not join; down onto the floor");
                     rt.floorDock = -2;
                 }
-                if (!held && !ap.dropping() && rt.floorDock == 0 && ap.altTarget - rest < FLOOR_DOCK_FROM) {
+                // By the height it is at as well as by the target: after a drop the target is put below the ship, which is still high.
+                if (!held && !ap.dropping() && rt.floorDock == 0 && Math.max(ap.altTarget, c.pos().y) - rest < FLOOR_DOCK_FROM) {
                     final AircraftType.Dock bottom = floorDock(c.level, net, be.destination, c.type);
                     if (bottom != null) {
                         c.dockLever(bottom.lever(), 15);

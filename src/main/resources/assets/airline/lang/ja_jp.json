@@ -190,7 +190,7 @@
   "com.airline.gui.wants.nothing": "欲しがっている品はありません。",
   "com.airline.gui.wants.line": "%s × %s(手配済み %s)",
   "com.airline.gui.wants.status.on_the_way": "手配済み(運ぶ途中を含む)",
-  "com.airline.gui.wants.status.waiting": "輸出するコロニーが集めている・出発待ち",
+  "com.airline.gui.wants.status.waiting": "輸出の表と航路はある(倉庫に揃うか便が出るのを待っている)",
   "com.airline.gui.wants.status.no_exporter": "どのコロニーも輸出の表に載せていない",
   "com.airline.gui.wants.status.no_route": "航路が引かれていない",
   "com.airline.gui.wants.status.no_route_to_exporter": "輸出するコロニーへの航路が無い",

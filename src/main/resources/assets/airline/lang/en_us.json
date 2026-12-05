@@ -190,7 +190,7 @@
   "com.airline.gui.wants.nothing": "Wants nothing.",
   "com.airline.gui.wants.line": "%s x %s (%s covered)",
   "com.airline.gui.wants.status.on_the_way": "In transit or covered",
-  "com.airline.gui.wants.status.waiting": "Awaiting stock, collection or departure",
+  "com.airline.gui.wants.status.waiting": "Listed for export and reachable: awaiting stock or a departure",
   "com.airline.gui.wants.status.no_exporter": "No other colony lists this item for export",
   "com.airline.gui.wants.status.no_route": "No route drawn to another colony",
   "com.airline.gui.wants.status.no_route_to_exporter": "No usable route from an exporter",

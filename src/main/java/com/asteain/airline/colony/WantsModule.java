@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * The airfield's requests tab (which colony wants what, for every colony of the world): for each colony of the
@@ -35,9 +36,16 @@ public class WantsModule extends AbstractBuildingModule implements ITickingModul
         ON_THE_WAY, WAITING, NO_EXPORTER, NO_ROUTE, NO_ROUTE_TO_EXPORTER
     }
 
+    /** How long the exporters and their reachable colonies are kept: every building view of the dimension shares them. */
+    private static final long KEEP_TICKS = 100;
+    private static final Map<ServerLevel, Kept> KEPT = new WeakHashMap<>();
+
+    private record Kept(long at, Set<Item> items, Exports exports) {}
+
     private record Exports(Map<Item, Set<Integer>> exporters, Map<Integer, Set<Item>> reachableItems) {
-        Status status(int colony, Item item, int covered, boolean hasDrawnRoute) {
-            if (covered > 0) return Status.ON_THE_WAY;
+        /** The status of what is not covered yet; only a want that is covered in full is on its way. */
+        Status status(int colony, Item item, int wanted, int covered, boolean hasDrawnRoute) {
+            if (covered >= wanted) return Status.ON_THE_WAY;
             if (!hasDrawnRoute) return Status.NO_ROUTE;
             if (reachableItems.getOrDefault(colony, Set.of()).contains(item)) return Status.WAITING;
             if (exporters.getOrDefault(item, Set.of()).stream().anyMatch(source -> source != colony))
@@ -87,13 +95,23 @@ public class WantsModule extends AbstractBuildingModule implements ITickingModul
                 buf.writeResourceLocation(BuiltInRegistries.ITEM.getKey(item));
                 buf.writeVarInt(items.get(i).getValue());
                 buf.writeVarInt(covered);
-                buf.writeEnum(exports.status(colony.getID(), item, covered, hasDrawnRoute));
+                buf.writeEnum(exports.status(colony.getID(), item, items.get(i).getValue(), covered, hasDrawnRoute));
             }
             buf.writeVarInt(items.size() - shown);
         }
     }
 
+    /** The exporters of the wanted items and where they reach, worked out at most once every {@link #KEEP_TICKS} a dimension (routes are searched for this). */
     private static Exports exports(ServerLevel level, WantLedger ledger, List<IColony> colonies, Set<Item> wantedItems) {
+        final Kept kept = KEPT.get(level);
+        final long now = level.getGameTime();
+        if (kept != null && now - kept.at() < KEEP_TICKS && now >= kept.at() && kept.items().equals(wantedItems)) return kept.exports();
+        final Exports exports = search(level, ledger, colonies, wantedItems);
+        KEPT.put(level, new Kept(now, Set.copyOf(wantedItems), exports));
+        return exports;
+    }
+
+    private static Exports search(ServerLevel level, WantLedger ledger, List<IColony> colonies, Set<Item> wantedItems) {
         final Map<Item, Set<Integer>> exporters = new HashMap<>();
         final Map<Integer, Set<Item>> reachableItems = new HashMap<>();
         if (wantedItems.isEmpty()) return new Exports(exporters, reachableItems);
