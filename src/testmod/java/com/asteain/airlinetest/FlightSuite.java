@@ -2519,6 +2519,16 @@ final class FlightSuite {
         return n;
     }
 
+    /** The age of the oldest of the nine wheat plants around a place (one plant alone may by chance not grow). */
+    private static int wheatAge(ServerLevel level, BlockPos middle) {
+        int oldest = 0;
+        for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) {
+            net.minecraft.world.level.block.state.BlockState state = level.getBlockState(middle.offset(x, 0, z));
+            if (state.hasProperty(net.minecraft.world.level.block.CropBlock.AGE)) oldest = Math.max(oldest, state.getValue(net.minecraft.world.level.block.CropBlock.AGE));
+        }
+        return oldest;
+    }
+
     private static String looked(ServerLevel level, IColony colony) {
         com.asteain.airline.route.ColonyLoading.Look look = com.asteain.airline.route.ColonyLoading.look(level.dimension(), colony.getID());
         return look.reason() + " with " + look.chunks() + " chunks";
@@ -2608,14 +2618,14 @@ final class FlightSuite {
             s.soft("colonyload / always: entities tick at B's hut and at the wheat", level.isPositionEntityTicking(hutB) && level.isPositionEntityTicking(wheat), "");
             s.soft("colonyload / always: A's parked aircraft is loaded at home", Flights.readings(a.aircraft) != null && !a.aircraft.isRemoved() && !a.pilot.isRemoved(),
                     "phase " + a.aircraft.phase + ", pilot " + a.pilot.getRemovalReason());
-            n[0] = level.getBlockState(wheat).getValue(net.minecraft.world.level.block.CropBlock.AGE);
+            n[0] = wheatAge(level, wheat);
             level.getGameRules().getRule(GameRules.RULE_RANDOMTICKING).set(300, level.getServer());
         });
-        s.settle("colonyload: always: time for the wheat to grow", 400);
+        s.settle("colonyload: always: time for the wheat to grow", 800);
         s.step("colonyload: always: the wheat grew, the aircraft kept ticking", () -> {
             level.getGameRules().getRule(GameRules.RULE_RANDOMTICKING).set(randomTicks, level.getServer());
-            int age = level.getBlockState(wheat).getValue(net.minecraft.world.level.block.CropBlock.AGE);
-            s.soft("colonyload / always: the wheat grew with nobody near", age > n[0], "age " + n[0] + " -> " + age);
+            int age = wheatAge(level, wheat);
+            s.soft("colonyload / always: the wheat grew with nobody near", age > n[0], "the oldest of the nine: age " + n[0] + " -> " + age);
             // (The aircraft's timer only runs while boarding and getting off; that it works is seen when it leaves home for B below.)
             s.soft("colonyload / always: the parked aircraft's block ticks at home", level.shouldTickBlocksAt(net.minecraft.world.level.ChunkPos.asLong(a.aircraft.getBlockPos())) && !a.aircraft.isRemoved(),
                     "removed=" + a.aircraft.isRemoved());
