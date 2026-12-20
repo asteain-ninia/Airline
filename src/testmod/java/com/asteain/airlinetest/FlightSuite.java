@@ -2501,28 +2501,69 @@ final class FlightSuite {
             for (int cz = (origin.getZ() - rz) >> 4; cz <= (origin.getZ() + rz) >> 4; cz++) level.setChunkForced(cx, cz, on);
     }
 
+    /** The chunks within r of a place that the colony owns (MineColonies' claims, read without loading anything). */
+    private static List<net.minecraft.world.level.ChunkPos> owned(ServerLevel level, IColony colony, BlockPos at, int r) {
+        List<net.minecraft.world.level.ChunkPos> out = new ArrayList<>();
+        for (int cx = (at.getX() >> 4) - r; cx <= (at.getX() >> 4) + r; cx++)
+            for (int cz = (at.getZ() >> 4) - r; cz <= (at.getZ() >> 4) + r; cz++) {
+                net.minecraft.world.level.ChunkPos pos = new net.minecraft.world.level.ChunkPos(cx, cz);
+                com.minecolonies.api.colony.claim.IChunkClaimData claim = IColonyManager.getInstance().getClaimData(level.dimension(), pos);
+                if (claim != null && claim.getOwningColony() == colony.getID()) out.add(pos);
+            }
+        return out;
+    }
+
+    private static int loadedOf(ServerLevel level, List<net.minecraft.world.level.ChunkPos> chunks) {
+        int n = 0;
+        for (net.minecraft.world.level.ChunkPos pos : chunks) if (level.hasChunk(pos.x, pos.z)) n++;
+        return n;
+    }
+
+    private static String looked(ServerLevel level, IColony colony) {
+        com.asteain.airline.route.ColonyLoading.Look look = com.asteain.airline.route.ColonyLoading.look(level.dimension(), colony.getID());
+        return look.reason() + " with " + look.chunks() + " chunks";
+    }
+
+    /** The colony's owner (the check server's fake player) counts as online: MineColonies' set of them is filled directly. */
+    private static void online(ServerLevel level, IColony colony, boolean on) {
+        net.minecraft.server.level.ServerPlayer owner = (net.minecraft.server.level.ServerPlayer) Fixture.owner(level);
+        if (on) colony.getPackageManager().getImportantColonyPlayers().add(owner);
+        else colony.getPackageManager().getImportantColonyPlayers().remove(owner);
+    }
+
     /**
-     * A measurement, not a check: how much of a colony the aircraft keeps loaded. MineColonies runs a colony (ACTIVE) when a
+     * The air routes keep the colonies they join loaded (route/ColonyLoading). MineColonies runs a colony (ACTIVE) when a
      * player is near it, or when more than 40 of its chunks are loaded and its owner or an officer is online anywhere
-     * (Colony.updateState). No real player is on the check server, so ACTIVE cannot be seen here: what is measured is the
-     * number of the colony's loaded chunks, (1) at the far colony while the aircraft stands there with its ticket, and (2) at
-     * home after the flight, when nothing but the aircraft could keep home loaded. One forced chunk far from both stands for
-     * a player somewhere else in the dimension (without it the dimension stops ticking after 300 ticks); the spawn chunks are
-     * switched off, as they lie at colony A.
+     * (Colony.updateState). No real player is on the check server: the owner is made to count as online by putting the
+     * fake player into MineColonies' set of them. One forced chunk far from both colonies stands for a player somewhere
+     * else in the dimension; the spawn chunks are switched off, as they lie at colony A. Colony B, 710 blocks north, has
+     * an airfield and wheat on farmland in a chunk it owns but no building claims.
+     * Looked at: (1) always: B is loaded and runs with nobody near, the wheat grows, A's aircraft stays loaded at home and
+     * keeps ticking; (2) on visits: B is let go, loaded while A's aircraft flies to it and stands there, let go again after;
+     * (3) never: B is not loaded; (4) with the owner away B is let go, and at the end no chunk is kept by this mod.
      */
     private static void colonyload(Script s, ServerLevel level) {
-        RouteNetwork net = RouteNetwork.get(level);
+        RouteNetwork network = RouteNetwork.get(level);
         Field a = new Field(HUT_A);
         addField(s, level, a, "colonyload A");
         // As in the scene far: two grade 3 buoys carry the line north; colony B's airfield puts its pad 710 blocks from A's.
         BlockPos b1 = new BlockPos(0, Y, -240), b2 = new BlockPos(0, Y, -610), hutB = HUT_A.offset(0, 0, -710);
+        // Wheat three chunks east of B's town hall: owned by B (it claims four chunks around its centre), no building near.
+        BlockPos wheat = hutB.offset(4 + 48, 0, 4);
         net.minecraft.world.level.ChunkPos standIn = new net.minecraft.world.level.ChunkPos(3000 >> 4, 3000 >> 4);
+        com.asteain.airline.route.ColonyLoading loading = com.asteain.airline.route.ColonyLoading.get(level.getServer());
         IColony[] colonyB = new IColony[1];
         BlockPos[] padB = new BlockPos[1];
-        int[] most = new int[2];
-        String[] atB = {"(never landed at B)"};
-        boolean[] landed = new boolean[1];
-        s.step("colonyload: colony B with an airfield 710 blocks north; buoys; a stand-in chunk; no spawn chunks", () -> {
+        List<List<net.minecraft.world.level.ChunkPos>> ownedB = new ArrayList<>();
+        int[] n = new int[4];
+        String[] seen = {"(not flying to B)", "(never stood at B)"};
+        int randomTicks = level.getGameRules().getInt(GameRules.RULE_RANDOMTICKING);
+        s.onFinish(() -> {
+            level.getGameRules().getRule(GameRules.RULE_RANDOMTICKING).set(randomTicks, level.getServer());
+            if (colonyB[0] != null) online(level, colonyB[0], false);
+            online(level, a.colony, false);
+        });
+        s.step("colonyload: colony B with an airfield 710 blocks north and wheat; buoys; a stand-in chunk; no spawn chunks; owners online", () -> {
             Fixture.platform(level, hutB.offset(1, 0, -8), 10, 16);
             colonyB[0] = Fixture.create(level, hutB.offset(4, 0, 4), "Airline colonyload B");
             Fixture.townHall(colonyB[0], hutB.offset(4, 0, 4));
@@ -2532,47 +2573,103 @@ final class FlightSuite {
             padB[0] = airfieldB.pad();
             level.setBlockAndUpdate(b1, Airline.BUOYS.get(2).get().defaultBlockState());
             level.setBlockAndUpdate(b2, Airline.BUOYS.get(2).get().defaultBlockState());
-            List<BlockPos> way = net.route(a.pad, padB[0], ShipClass.SMALL);
-            s.soft("colonyload / A's pad and B's pad are joined over the two buoys", way.size() == 4, way + " length " + net.length(way));
-            s.note("OBS colonyload: world spawn " + level.getSharedSpawnPos().toShortString() + ", spawn chunk radius was " + level.getGameRules().getInt(GameRules.RULE_SPAWN_CHUNK_RADIUS));
+            for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) {
+                level.setBlockAndUpdate(wheat.offset(x, -1, z), Blocks.FARMLAND.defaultBlockState());
+                level.setBlockAndUpdate(wheat.offset(x, 0, z), Blocks.WHEAT.defaultBlockState());
+            }
+            // Light enough for crops whatever the time of day.
+            level.setBlockAndUpdate(wheat.offset(2, 0, 0), Blocks.GLOWSTONE.defaultBlockState());
+            List<BlockPos> way = network.route(a.pad, padB[0], ShipClass.SMALL);
+            s.soft("colonyload / A's pad and B's pad are joined over the two buoys", way.size() == 4, way + " length " + network.length(way));
+            ownedB.add(owned(level, colonyB[0], hutB.offset(4, 0, 4), 8));
+            boolean wheatOwned = ownedB.get(0).contains(new net.minecraft.world.level.ChunkPos(wheat));
+            s.soft("colonyload / the wheat is in a chunk B owns", wheatOwned, "B owns " + ownedB.get(0).size() + " chunks");
             level.getGameRules().getRule(GameRules.RULE_SPAWN_CHUNK_RADIUS).set(0, level.getServer());
             level.setChunkForced(standIn.x, standIn.z, true);
-            forceArea(level, hutB.offset(1, 0, -8), 10, 16, false);
+            online(level, a.colony, true);
+            online(level, colonyB[0], true);
             watch(s, a, "colonyload");
         });
-        s.settle("colonyload: B's chunks are let go", 600);
-        s.step("colonyload: B with nobody near and no aircraft", () -> {
-            s.note("OBS colonyload: B before the flight: " + colonyLoad(colonyB[0]) + "; " + chunksAround(level, padB[0], 8, colonyB[0]));
+        // The routes' tickets first, as in a game (the owner was there when they came); then the forced chunks go.
+        s.settle("colonyload: the routes give their tickets", 300);
+        s.step("colonyload: the forced chunks let go", () -> {
+            forceArea(level, hutB.offset(1, 0, -8), 10, 16, false);
+            forceArea(level, a.hut.offset(1, 0, -8), 10, 16, false);
+        });
+        s.settle("colonyload: nobody near; the routes keep both colonies", 800);
+        s.step("colonyload: always: B with nobody near and no aircraft", () -> {
+            s.note("OBS colonyload: B " + colonyLoad(colonyB[0]) + "; " + chunksAround(level, padB[0], 8, colonyB[0]));
+            s.soft("colonyload / always: B is loaded by the routes", com.asteain.airline.route.ColonyLoading.look(level.dimension(), colonyB[0].getID()).reason()
+                    == com.asteain.airline.route.ColonyLoading.Reason.LOADED, looked(level, colonyB[0]));
+            int loadedB = loadedOf(level, ownedB.get(0));
+            s.soft("colonyload / always: more than 40 of B's own chunks are loaded", loadedB > 40, loadedB + " of " + ownedB.get(0).size());
+            s.soft("colonyload / always: B runs (ACTIVE)", colonyB[0].getState() == com.minecolonies.api.colony.ColonyState.ACTIVE, colonyLoad(colonyB[0]));
+            s.soft("colonyload / always: A runs (ACTIVE)", a.colony.getState() == com.minecolonies.api.colony.ColonyState.ACTIVE, colonyLoad(a.colony));
+            s.soft("colonyload / always: entities tick at B's hut and at the wheat", level.isPositionEntityTicking(hutB) && level.isPositionEntityTicking(wheat), "");
+            s.soft("colonyload / always: A's parked aircraft is loaded at home", Flights.readings(a.aircraft) != null && !a.aircraft.isRemoved() && !a.pilot.isRemoved(),
+                    "phase " + a.aircraft.phase + ", pilot " + a.pilot.getRemovalReason());
+            n[0] = level.getBlockState(wheat).getValue(net.minecraft.world.level.block.CropBlock.AGE);
+            level.getGameRules().getRule(GameRules.RULE_RANDOMTICKING).set(300, level.getServer());
+        });
+        s.settle("colonyload: always: time for the wheat to grow", 400);
+        s.step("colonyload: always: the wheat grew, the aircraft kept ticking", () -> {
+            level.getGameRules().getRule(GameRules.RULE_RANDOMTICKING).set(randomTicks, level.getServer());
+            int age = level.getBlockState(wheat).getValue(net.minecraft.world.level.block.CropBlock.AGE);
+            s.soft("colonyload / always: the wheat grew with nobody near", age > n[0], "age " + n[0] + " -> " + age);
+            // (The aircraft's timer only runs while boarding and getting off; that it works is seen when it leaves home for B below.)
+            s.soft("colonyload / always: the parked aircraft's block ticks at home", level.shouldTickBlocksAt(net.minecraft.world.level.ChunkPos.asLong(a.aircraft.getBlockPos())) && !a.aircraft.isRemoved(),
+                    "removed=" + a.aircraft.isRemoved());
+            loading.set(level.dimension(), colonyB[0].getID(), com.asteain.airline.route.ColonyLoading.Mode.VISITS);
+        });
+        s.settle("colonyload: on visits: B let go", 800);
+        s.step("colonyload: on visits: B with no aircraft coming", () -> {
+            s.soft("colonyload / on visits: B is not loaded while no aircraft comes", com.asteain.airline.route.ColonyLoading.look(level.dimension(), colonyB[0].getID()).reason()
+                    == com.asteain.airline.route.ColonyLoading.Reason.NO_VISIT && !level.hasChunk(wheat.getX() >> 4, wheat.getZ() >> 4), looked(level, colonyB[0]));
             s.monitor(() -> {
-                if (a.aircraft.at != null && a.aircraft.at.equals(padB[0]) && !a.aircraft.flying()) {
-                    com.minecolonies.core.colony.Colony c = (com.minecolonies.core.colony.Colony) colonyB[0];
-                    if (!landed[0] || c.getLoadedChunkCount() > most[0]) {
-                        most[0] = Math.max(most[0], c.getLoadedChunkCount());
-                        atB[0] = colonyLoad(colonyB[0]) + "; " + chunksAround(level, padB[0], 8, colonyB[0]);
-                    }
-                    landed[0] = true;
+                if (a.aircraft.flying() && padB[0].equals(a.aircraft.destination) && seen[0].startsWith("(")
+                        && com.asteain.airline.route.ColonyLoading.ticketedAt(level.dimension(), new net.minecraft.world.level.ChunkPos(wheat))) seen[0] = "loaded while flying to B";
+                if (padB[0].equals(a.aircraft.at) && !a.aircraft.flying()) {
+                    if (com.asteain.airline.route.ColonyLoading.ticketedAt(level.dimension(), new net.minecraft.world.level.ChunkPos(wheat))) n[2]++;
+                    n[3]++;
+                    seen[1] = "stood at B";
                 }
             });
-            // A round trip: after landing it waits ten seconds at B, keeping its ticket, and flies home.
+            // A round trip: after landing it waits ten seconds at B, and flies home.
             Flights.Answer sent = Flights.send(level, a.pad, padB[0], true, a.pilot);
             s.soft("colonyload / the flight is ordered", sent.ok(), sent.text().getString());
         });
-        s.until("colonyload: out to B, and home again", () -> {},
-                () -> a.clock > 100 && landed[0] && a.aircraft.phase == Phase.PARKED && a.pad.equals(a.aircraft.at), 20000);
-        s.step("colonyload: at home, parked", () -> {
-            s.note("OBS colonyload: B while the aircraft stood there (the most seen): " + atB[0]);
-            s.note("OBS colonyload: B now, the aircraft gone: " + colonyLoad(colonyB[0]) + "; " + chunksAround(level, padB[0], 8, colonyB[0]));
-            s.note("OBS colonyload: A at home with its floor forced: " + colonyLoad(a.colony) + "; " + chunksAround(level, a.pad, 8, a.colony));
-            most[1] = a.aircraft.timer;
-            forceArea(level, a.hut.offset(1, 0, -8), 10, 16, false);
-        });
-        s.settle("colonyload: A's chunks are let go", 600);
-        s.step("colonyload: home with nobody near", () -> {
-            s.note("OBS colonyload: A with nobody near: " + colonyLoad(a.colony) + "; " + chunksAround(level, a.pad, 8, a.colony));
-            s.note("OBS colonyload: at A: the pad loaded=" + level.isLoaded(a.pad) + ", the ship loaded=" + (Flights.readings(a.aircraft) != null)
-                    + ", the aircraft block entity removed=" + a.aircraft.isRemoved() + ", phase " + a.aircraft.phase + ", its timer went from " + most[1] + " to " + a.aircraft.timer
-                    + ", pilot removed=" + a.pilot.isRemoved() + " (" + a.pilot.getRemovalReason() + ")");
+        s.until("colonyload: on visits: out to B, and home again", () -> {},
+                () -> n[3] > 0 && a.aircraft.phase == Phase.PARKED && a.pad.equals(a.aircraft.at), 20000);
+        s.step("colonyload: on visits: what was seen on the flight", () -> {
+            s.soft("colonyload / on visits: B was loaded while the aircraft flew to it", seen[0].startsWith("loaded"), seen[0]);
+            s.soft("colonyload / on visits: B was loaded while the aircraft stood there", n[2] > 0, n[2] + " of " + n[3] + " ticks at B (the look is every 200 ticks)");
             s.clearMonitors();
+        });
+        s.settle("colonyload: on visits: the aircraft gone, B let go", 800);
+        s.step("colonyload: on visits: after the visit; then never", () -> {
+            s.soft("colonyload / on visits: B is let go after the visit", com.asteain.airline.route.ColonyLoading.look(level.dimension(), colonyB[0].getID()).reason()
+                    == com.asteain.airline.route.ColonyLoading.Reason.NO_VISIT && !level.hasChunk(wheat.getX() >> 4, wheat.getZ() >> 4), looked(level, colonyB[0]));
+            loading.set(level.dimension(), colonyB[0].getID(), com.asteain.airline.route.ColonyLoading.Mode.NEVER);
+        });
+        s.settle("colonyload: never", 300);
+        s.step("colonyload: never; then always with B's owner away", () -> {
+            s.soft("colonyload / never: B is not loaded", com.asteain.airline.route.ColonyLoading.look(level.dimension(), colonyB[0].getID()).reason()
+                    == com.asteain.airline.route.ColonyLoading.Reason.OFF && !com.asteain.airline.route.ColonyLoading.ticketedAt(level.dimension(), new net.minecraft.world.level.ChunkPos(wheat)), looked(level, colonyB[0]));
+            loading.set(level.dimension(), colonyB[0].getID(), com.asteain.airline.route.ColonyLoading.Mode.ALWAYS);
+            online(level, colonyB[0], false);
+        });
+        s.settle("colonyload: B's owner away", 300);
+        s.step("colonyload: B's owner away; then A's", () -> {
+            s.soft("colonyload / owner away: B is not loaded", com.asteain.airline.route.ColonyLoading.look(level.dimension(), colonyB[0].getID()).reason()
+                    == com.asteain.airline.route.ColonyLoading.Reason.NO_MANAGER && !com.asteain.airline.route.ColonyLoading.ticketedAt(level.dimension(), new net.minecraft.world.level.ChunkPos(wheat)), looked(level, colonyB[0]));
+            online(level, a.colony, false);
+        });
+        s.settle("colonyload: both owners away, everything let go", 800);
+        s.step("colonyload: nothing kept", () -> {
+            int keptA = loadedOf(level, owned(level, a.colony, a.hut.offset(4, 0, 4), 8)), keptB = loadedOf(level, ownedB.get(0));
+            s.soft("colonyload / at the end no chunk is kept by the routes, and the chunks are unloaded",
+                    com.asteain.airline.route.ColonyLoading.ticketed(level.dimension()) == 0 && keptB == 0 && keptA == 0,
+                    "kept by the routes " + com.asteain.airline.route.ColonyLoading.ticketed(level.dimension()) + ", B's chunks loaded " + keptB + ", A's " + keptA);
         });
     }
 
