@@ -63,6 +63,18 @@ public final class ColonyRoutes extends SavedData {
         return a != b && (allForChecks || get(level.getServer()).pairs.contains(key(level, a, b)));
     }
 
+    /** Whether a route is drawn from this colony to any other of its dimension. */
+    public static boolean anyDrawn(ServerLevel level, int colony) {
+        if (allForChecks) return true;
+        final String dimension = level.dimension().location() + "|", id = String.valueOf(colony);
+        for (final String pair : get(level.getServer()).pairs) {
+            if (!pair.startsWith(dimension)) continue;
+            final String[] part = pair.split("\\|");
+            if (part.length == 3 && (part[1].equals(id) || part[2].equals(id))) return true;
+        }
+        return false;
+    }
+
     public void draw(ServerLevel level, int a, int b) {
         if (a != b && pairs.add(key(level, a, b))) setDirty();
     }

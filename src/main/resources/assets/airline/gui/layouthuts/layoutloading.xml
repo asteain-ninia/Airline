@@ -1,0 +1,15 @@
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/ldtteam/BlockUI/version/main/src/main/resources/assets/blockui/gui/block_ui.xsd"
+    size="190 244">
+    <image source="minecolonies:textures/gui/builderhut/builder_paper.png" size="190 244"/>
+    <text id="desc" size="130 11" pos="30 14" textalign="MIDDLE" color="black" label="$(com.airline.gui.loading.desc)"/>
+    <text id="summary" size="160 56" pos="16 27" color="black" wrap="true"/>
+    <text id="empty" size="160 22" pos="16 86" color="black" wrap="true"/>
+    <list id="colonies" size="164 140" pos="13 86">
+        <box size="100% 90" linewidth="1">
+            <text id="name" size="155 11" pos="3 2" color="black"/>
+            <text id="status" size="155 52" pos="3 14" color="black" wrap="true" textalign="TOP_LEFT"/>
+            <button id="mode" size="86 17" pos="72 70" color="black"
+                    source="minecolonies:textures/gui/builderhut/builder_button_medium.png"/>
+        </box>
+    </list>
+</window>

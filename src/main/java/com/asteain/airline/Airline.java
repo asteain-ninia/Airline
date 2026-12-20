@@ -190,6 +190,9 @@ public final class Airline {
             new BuildingEntry.ModuleProducer<>(MOD_ID + "_routes", com.asteain.airline.colony.RoutesModule::new, () -> com.asteain.airline.colony.RoutesModuleView::new);
     public static final BuildingEntry.ModuleProducer<com.asteain.airline.colony.WantsModule, com.asteain.airline.colony.WantsModuleView> WANTS_TAB =
             new BuildingEntry.ModuleProducer<>(MOD_ID + "_wants", com.asteain.airline.colony.WantsModule::new, () -> com.asteain.airline.colony.WantsModuleView::new);
+    /** The loading tab (how the routes keep each colony loaded). Made last: MineColonies numbers the producers in the order they are made. */
+    public static final BuildingEntry.ModuleProducer<com.asteain.airline.colony.LoadingModule, com.asteain.airline.colony.LoadingModuleView> LOADING_TAB =
+            new BuildingEntry.ModuleProducer<>(MOD_ID + "_loading", com.asteain.airline.colony.LoadingModule::new, () -> com.asteain.airline.colony.LoadingModuleView::new);
 
     public static final DeferredHolder<BuildingEntry, BuildingEntry> AIRFIELD = BUILDINGS.register(BUILDING_NAME, () -> new BuildingEntry.Builder()
             .setBuildingBlock(AIRFIELD_HUT.get())
@@ -202,6 +205,7 @@ public final class Airline {
             .addBuildingModuleProducer(AIRCRAFT_TAB)
             .addBuildingModuleProducer(ROUTES_TAB)
             .addBuildingModuleProducer(WANTS_TAB)
+            .addBuildingModuleProducer(LOADING_TAB)
             .createBuildingEntry());
     /** The medium and the large airfield: the same pages as the small one. */
     public static final DeferredHolder<BuildingEntry, BuildingEntry> MEDIUM_AIRFIELD = BUILDINGS.register(com.asteain.airline.route.Facility.MEDIUM_AIRFIELD.schematic, () -> new BuildingEntry.Builder()
@@ -215,6 +219,7 @@ public final class Airline {
             .addBuildingModuleProducer(AIRCRAFT_TAB)
             .addBuildingModuleProducer(ROUTES_TAB)
             .addBuildingModuleProducer(WANTS_TAB)
+            .addBuildingModuleProducer(LOADING_TAB)
             .createBuildingEntry());
     public static final DeferredHolder<BuildingEntry, BuildingEntry> LARGE_AIRFIELD = BUILDINGS.register(com.asteain.airline.route.Facility.LARGE_AIRFIELD.schematic, () -> new BuildingEntry.Builder()
             .setBuildingBlock(LARGE_AIRFIELD_HUT.get())
@@ -227,6 +232,7 @@ public final class Airline {
             .addBuildingModuleProducer(AIRCRAFT_TAB)
             .addBuildingModuleProducer(ROUTES_TAB)
             .addBuildingModuleProducer(WANTS_TAB)
+            .addBuildingModuleProducer(LOADING_TAB)
             .createBuildingEntry());
     /**
      * The anchorage: no pilot, no aircraft page (it builds none) and no export list: it has no racks or store of its own,
@@ -297,6 +303,9 @@ public final class Airline {
         // The routes between colonies that players draw: a route that became open or closed is told to both colonies.
         NeoForge.EVENT_BUS.addListener(com.asteain.airline.route.ColonyRoutes::onServerTick);
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStartedEvent event) -> com.asteain.airline.route.ColonyRoutes.forget());
+        // The colonies a route is drawn to are kept loaded while their owner or an officer is online.
+        NeoForge.EVENT_BUS.addListener(com.asteain.airline.route.ColonyLoading::onServerTick);
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStartedEvent event) -> com.asteain.airline.route.ColonyLoading.forgetTickets());
         // When aircraft last landed in each colony (the taverns' visitors come with them for a while after).
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStartedEvent event) -> com.asteain.airline.colony.VisitorArrival.forget());
     }
@@ -310,6 +319,8 @@ public final class Airline {
                 com.asteain.airline.network.RouteMapPayload::handle);
         registrar.playToServer(com.asteain.airline.network.RouteOrderPayload.TYPE, com.asteain.airline.network.RouteOrderPayload.STREAM_CODEC,
                 com.asteain.airline.network.RouteOrderPayload::handle);
+        registrar.playToServer(com.asteain.airline.network.LoadingOrderPayload.TYPE, com.asteain.airline.network.LoadingOrderPayload.STREAM_CODEC,
+                com.asteain.airline.network.LoadingOrderPayload::handle);
     }
 
     public static ResourceLocation id(String path) {
@@ -337,6 +348,7 @@ public final class Airline {
                 com.asteain.airline.colony.Milestones.forget(level, deleted.getColony().getID());
                 WantLedger.get(level.getServer()).forget(WantLedger.Key.of(deleted.getColony()));
                 com.asteain.airline.route.ColonyRoutes.get(level.getServer()).forget(level, deleted.getColony().getID());
+                com.asteain.airline.route.ColonyLoading.get(level.getServer()).forget(level.dimension(), deleted.getColony().getID());
             });
         });
     }
