@@ -816,6 +816,7 @@ final class AirfieldSuite {
             s.check(waitingFor(colony[0], airfield[0]) == 0, "nothing of the airfield waits for the player or a retry");
             table[0].onColonyTick(colony[0]);
             s.check(exportRequests(airfield[0], colony[0]).isEmpty() && waitingFor(colony[0], airfield[0]) == 0, "the next tick within a minute does not ask again");
+            s.check(table[0].nobodyCanProvide(Items.DIAMOND), "the airfield remembers that nobody here can provide diamonds (the requests tab of the wanting colony says so)");
             ledger.set(other, Items.DIAMOND, 0);
         });
         s.step("a sawmill that knows oak stairs", () -> {
@@ -857,6 +858,7 @@ final class AirfieldSuite {
             table[0].onColonyTick(colony[0]);
             s.check(ledger.wantedAutomatically(self, Items.OAK_PLANKS) == 0, "those planks are not put in the ledger as this colony's want (they are for another colony's stairs)");
             s.check(exportRequests(airfield[0], colony[0]).size() == 1 && exportRequests(airfield[0], colony[0]).get(0).getId().equals(token[0]), "the next tick keeps the crafter's request");
+            s.check(!table[0].nobodyCanProvide(Items.OAK_STAIRS), "oak stairs count as something this colony can provide");
             ledger.set(other, Items.OAK_STAIRS, 0);
             table[0].onColonyTick(colony[0]);
             s.check(gone(colony[0], token[0]), "the request is withdrawn when the want is gone");

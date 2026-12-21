@@ -175,6 +175,14 @@ public class ExportStockModule extends MinimumStockModule implements IBuildingEv
     /** Items whose request went to the retry queue or the player, with the game time it was withdrawn. Not saved. */
     private final Map<Item, Long> unmeetable = new HashMap<>();
 
+    /**
+     * True when the last request for the item went to the retry queue or the player: the colony neither holds it nor has a
+     * crafter for it. Stays true until a later request is taken (it is asked for again every {@link #RETRY_TICKS}).
+     */
+    public boolean nobodyCanProvide(Item item) {
+        return unmeetable.containsKey(item);
+    }
+
     /** True when the request sits with the retry queue or the player, or with nobody: neither stock nor a crafter meets it. */
     private static boolean nobodyCanMeet(IRequestManager requests, IToken<?> token) {
         try {

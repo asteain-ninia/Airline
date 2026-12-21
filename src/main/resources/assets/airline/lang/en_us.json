@@ -210,6 +210,7 @@
   "com.airline.gui.wants.status.no_exporter": "No other colony has an airfield",
   "com.airline.gui.wants.status.no_route": "No route drawn to another colony",
   "com.airline.gui.wants.status.no_route_to_exporter": "A route is drawn but cannot be flown yet",
+  "com.airline.gui.wants.status.not_available": "Not available where it can come from (no stock, no crafter; asked again every minute)",
   "com.airline.gui.wants.more": "%s more",
   "com.airline.gui.aircraft.none": "This airfield has no aircraft yet. Choose a design below to have one built; the colony's builders assemble it on the landing pad.",
   "com.airline.gui.aircraft.fleet": "Aircraft based at the colony's anchorages: %s",

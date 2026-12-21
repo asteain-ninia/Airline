@@ -15,6 +15,7 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,7 +33,7 @@ public class WantsModule extends AbstractBuildingModule implements ITickingModul
     private int ticks;
 
     public enum Status {
-        ON_THE_WAY, WAITING, NO_EXPORTER, NO_ROUTE, NO_ROUTE_TO_EXPORTER
+        ON_THE_WAY, WAITING, NO_EXPORTER, NO_ROUTE, NO_ROUTE_TO_EXPORTER, NOT_AVAILABLE
     }
 
     /** How long the colonies with an airfield and the colonies they reach are kept: every building view of the dimension shares them. */
@@ -42,15 +43,17 @@ public class WantsModule extends AbstractBuildingModule implements ITickingModul
     private record Kept(long at, Set<Item> items, Exports exports) {}
 
     /**
-     * Every airfield collects whatever a colony it reaches wants (from stock or by crafting), so what matters is only which
-     * colonies have an airfield and which colonies one of them can fly to.
+     * Every airfield collects whatever a colony it reaches wants (from stock or by crafting), so what matters is which
+     * colonies have an airfield, which colonies each can fly to, and which items an airfield found nobody in its colony could
+     * provide (kept live by its export table).
      */
-    private record Exports(Set<Integer> exporters, Set<Integer> reached) {
+    private record Exports(Set<Integer> exporters, Map<Integer, List<ExportStockModule>> reachedBy) {
         /** The status of what is not covered yet; only a want that is covered in full is on its way. */
-        Status status(int colony, int wanted, int covered, boolean hasDrawnRoute) {
+        Status status(int colony, Item item, int wanted, int covered, boolean hasDrawnRoute) {
             if (covered >= wanted) return Status.ON_THE_WAY;
             if (!hasDrawnRoute) return Status.NO_ROUTE;
-            if (reached.contains(colony)) return Status.WAITING;
+            final List<ExportStockModule> sources = reachedBy.getOrDefault(colony, List.of());
+            if (!sources.isEmpty()) return sources.stream().allMatch(source -> source.nobodyCanProvide(item)) ? Status.NOT_AVAILABLE : Status.WAITING;
             if (exporters.stream().anyMatch(source -> source != colony)) return Status.NO_ROUTE_TO_EXPORTER;
             return Status.NO_EXPORTER;
         }
@@ -97,7 +100,7 @@ public class WantsModule extends AbstractBuildingModule implements ITickingModul
                 buf.writeResourceLocation(BuiltInRegistries.ITEM.getKey(item));
                 buf.writeVarInt(items.get(i).getValue());
                 buf.writeVarInt(covered);
-                buf.writeEnum(exports.status(colony.getID(), items.get(i).getValue(), covered, hasDrawnRoute));
+                buf.writeEnum(exports.status(colony.getID(), item, items.get(i).getValue(), covered, hasDrawnRoute));
             }
             buf.writeVarInt(items.size() - shown);
         }
@@ -115,16 +118,17 @@ public class WantsModule extends AbstractBuildingModule implements ITickingModul
 
     private static Exports search(ServerLevel level, WantLedger ledger, List<IColony> colonies, Set<Item> wantedItems) {
         final Set<Integer> exporters = new HashSet<>();
-        final Set<Integer> reached = new HashSet<>();
-        if (wantedItems.isEmpty()) return new Exports(exporters, reached);
+        final Map<Integer, List<ExportStockModule>> reachedBy = new HashMap<>();
+        if (wantedItems.isEmpty()) return new Exports(exporters, reachedBy);
         for (final IColony source : colonies) {
             for (final BuildingAirfield airfield : Cargo.facilitiesOf(level, source.getID())) {
                 if (!airfield.hasModule(ExportStockModule.class)) continue;
                 exporters.add(source.getID());
-                for (final WantLedger.Key destination : airfield.getFirstModuleOccurance(ExportStockModule.class).reachable(ledger))
-                    reached.add(destination.colony());
+                final ExportStockModule stock = airfield.getFirstModuleOccurance(ExportStockModule.class);
+                for (final WantLedger.Key destination : stock.reachable(ledger))
+                    reachedBy.computeIfAbsent(destination.colony(), ignored -> new ArrayList<>()).add(stock);
             }
         }
-        return new Exports(exporters, reached);
+        return new Exports(exporters, reachedBy);
     }
 }
