@@ -38,4 +38,14 @@ class ExportMathTest {
         // already collected enough
         assertEquals(0, ExportMath.nextRequest(64, 64, 0, 640, 1, 64));
     }
+
+    @Test
+    void nextOrderIgnoresStockAndAsksAtMostOneStack() {
+        // an empty warehouse still orders: the colony may craft it
+        assertEquals(64, ExportMath.nextOrder(187, 0, 64));
+        assertEquals(59, ExportMath.nextOrder(187, 128, 64));
+        assertEquals(16, ExportMath.nextOrder(100, 0, 16));
+        assertEquals(0, ExportMath.nextOrder(64, 64, 64));
+        assertEquals(0, ExportMath.nextOrder(0, 0, 64));
+    }
 }

@@ -59,7 +59,7 @@ final class RemovedSuite {
         int[] requestsAtLoad = new int[1];
         s.step("the request the airfield left open", () -> {
             requestsAtLoad[0] = knownRequests(colony[0]);
-            s.note("OBS requests in the colony's request system right after the load (the airfield had one open, plus its delivery): " + requestsAtLoad[0]);
+            s.note("OBS requests in the colony's request system right after the load (the airfield had two open, with a delivery and a crafting order and its ingredients): " + requestsAtLoad[0]);
             // The hard case: the orphaned request's delivery fails, so MineColonies hands the request (whose building is gone) to the resolvers again.
             IRequestManager requests = colony[0].getRequestManager();
             var all = new java.util.ArrayList<>(((com.minecolonies.core.colony.requestsystem.management.IStandardRequestManager) requests).getRequestIdentitiesDataStore().getIdentities().values());
@@ -74,7 +74,7 @@ final class RemovedSuite {
                 s.note("OBS orphaned request (requester's building gone=" + buildingGone + ") after its delivery failed: "
                         + (after == null ? "removed" : "state " + after.getState() + ", held by " + requests.getResolverForRequest(request.getId()).getClass().getSimpleName()));
             }
-            s.check(reassigned == 1, "the export request left open by the vanished airfield was handed out again without an exception (" + reassigned + ")");
+            s.check(reassigned == 2, "the two export requests left open by the vanished airfield (one with the warehouse, one with the sawmill's crafting) were handed out again without an exception (" + reassigned + ")");
         });
         s.settle("let the world run", 600);
         s.step("without the mod", () -> {
