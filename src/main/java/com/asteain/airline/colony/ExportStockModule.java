@@ -12,6 +12,8 @@ import com.minecolonies.api.colony.requestsystem.request.RequestState;
 import com.minecolonies.api.colony.requestsystem.requestable.IDeliverable;
 import com.minecolonies.api.colony.requestsystem.requestable.Stack;
 import com.minecolonies.api.colony.requestsystem.resolver.IRequestResolver;
+import com.minecolonies.api.colony.requestsystem.resolver.player.IPlayerRequestResolver;
+import com.minecolonies.api.colony.requestsystem.resolver.retrying.IRetryingRequestResolver;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
 import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.util.InventoryUtils;
@@ -30,22 +32,30 @@ import org.jetbrains.annotations.NotNull;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * The export table of an airfield: for every listed item, how many stacks must stay in the colony's warehouses.
- * Whatever the warehouses hold beyond that is surplus, and surplus that another colony wants (see {@link WantLedger})
- * is requested onto the airfield's racks, where couriers bring it.
+ * What an airfield collects for other colonies, and its export table.
  *
- * <p>It reuses MineColonies' minimum stock module (table, save format, window and network messages) and replaces
- * what the table means: the parent asks for goods until the building holds the listed amount; this one never does.</p>
+ * <p>Whatever a colony this airfield can fly to wants (see {@link WantLedger}) is asked for like any request of this
+ * colony: the warehouses give it if they hold it, else a crafter that knows a recipe makes it. Couriers bring it onto the
+ * airfield's racks. Only what nobody here can meet (the request goes to the retry queue or the player) is left alone, for
+ * {@link #RETRY_TICKS}.</p>
+ *
+ * <p>The export table limits single items: for a listed item, how many stacks must stay in the colony's warehouses. Only
+ * what the warehouses hold beyond that goes out, and it is never crafted for export. It reuses MineColonies' minimum stock
+ * module (table, save format, window and network messages) and replaces what the table means: the parent asks for goods
+ * until the building holds the listed amount; this one never does.</p>
  *
  * <p>The same tick also tells the ledger what this colony itself is missing: the requests that ended up with the player,
- * as far as they name one item. They are only read, never taken over.</p>
+ * as far as they name one item and were not brought about by this airfield's own requests. They are only read, never
+ * taken over.</p>
  *
  * <p>Requests are ordinary MineColonies requests ({@link Stack}); nothing of this mod is written into the request
  * system's save data. A plain {@link Stack} is used rather than the parent's MinimumStack on purpose: for a MinimumStack
@@ -89,24 +99,37 @@ public class ExportStockModule extends MinimumStockModule implements IBuildingEv
         IRequestManager requests = colony.getRequestManager();
         WantLedger ledger = WantLedger.get(colony.getWorld().getServer());
         WantLedger.Key self = WantLedger.Key.of(colony);
+        long now = colony.getWorld().getGameTime();
         ledger.setAutomatic(self, unmetWants(requests));
 
-        // Requests that left the warehouse (to a crafter, the retry queue or the player) or whose row is gone are withdrawn.
-        for (IRequest<?> open : openRequests(requests))
-            if (rowFor(stackOf(open)) == null || !heldByWarehouse(requests, open.getId())) cancel(requests, open.getId());
+        // Requests nobody here can meet any more are withdrawn: a row's request that left the warehouse, any other that
+        // went to the retry queue or the player (this colony can neither take it from stock nor craft it).
+        for (IRequest<?> open : openRequests(requests)) {
+            ItemStack stack = stackOf(open);
+            if (rowFor(stack) != null ? !heldByWarehouse(requests, open.getId()) : nobodyCanMeet(requests, open.getId())) {
+                cancel(requests, open.getId());
+                if (rowFor(stack) == null) unmeetable.put(stack.getItem(), now);
+            }
+        }
 
         // Only for colonies this airfield can fly to: what is wanted where no line leads would only lie on the racks.
         Set<WantLedger.Key> reachable = reachable(ledger);
 
-        for (Map.Entry<ItemStorage, Integer> row : new ArrayList<>(minimumStock.entrySet())) {
-            ItemStack item = row.getKey().getItemStack();
-            if (item.isEmpty()) continue;
+        // Everything those colonies want, and everything still asked for (so that a request whose want is gone is withdrawn).
+        Set<Item> items = new LinkedHashSet<>();
+        for (WantLedger.Entry entry : ledger.entries())
+            if (!entry.key().equals(self) && reachable.contains(entry.key())) items.add(entry.item());
+        for (IRequest<?> open : openRequests(requests)) items.add(stackOf(open).getItem());
+
+        for (Item wantedItem : items) {
+            ItemStack item = new ItemStack(wantedItem);
             Predicate<ItemStack> same = stack -> matches(stack, item);
+            Integer keep = rowFor(item);
 
             IRequest<?> open = null;
             for (IRequest<?> candidate : openRequests(requests)) if (same.test(stackOf(candidate))) { open = candidate; break; }
 
-            int wanted = ledger.wantedByOthers(self, item.getItem(), reachable::contains);
+            int wanted = ledger.wantedByOthers(self, wantedItem, reachable::contains);
             // Nobody else wants it, or this colony itself is short of it (never export what the colony is still asking for).
             if (wanted <= 0 || colonyIsShortOf(requests, item)) {
                 if (open != null) cancel(requests, open.getId());
@@ -115,17 +138,50 @@ public class ExportStockModule extends MinimumStockModule implements IBuildingEv
             if (open != null) continue; // one request per item at a time; the next one follows when this one has arrived
 
             int onRacks = InventoryUtils.getItemCountInItemHandler(building.getItemHandlerCap(), same);
-            int inWarehouses = 0;
-            for (IWareHouse warehouse : colony.getServerBuildingManager().getWareHouses())
-                inWarehouses += InventoryUtils.hasBuildingEnoughElseCount(warehouse, same, Integer.MAX_VALUE);
-            int quantity = ExportMath.nextRequest(wanted, onRacks, 0, inWarehouses, row.getValue(), item.getMaxStackSize());
+            int quantity;
+            if (keep != null) {
+                // A row of the table: only what the warehouses hold beyond the stacks to keep, never crafted.
+                int inWarehouses = 0;
+                for (IWareHouse warehouse : colony.getServerBuildingManager().getWareHouses())
+                    inWarehouses += InventoryUtils.hasBuildingEnoughElseCount(warehouse, same, Integer.MAX_VALUE);
+                quantity = ExportMath.nextRequest(wanted, onRacks, 0, inWarehouses, keep, item.getMaxStackSize());
+            } else {
+                // Like any request of the colony: from the warehouses, else from a crafter that knows a recipe.
+                Long gaveUp = unmeetable.get(wantedItem);
+                if (gaveUp != null && now - gaveUp < RETRY_TICKS && now >= gaveUp) continue;
+                quantity = ExportMath.nextOrder(wanted, onRacks, item.getMaxStackSize());
+            }
             if (quantity <= 0) continue;
 
             // The last argument (false) is "cannot be resolved by the requesting building": without it the airfield's own
             // stock could "fulfil" the request and nothing would be fetched. It also marks the request as one of this table's.
             Stack request = new Stack(item.copyWithCount(1), false, true, ItemStackUtils.EMPTY, quantity, 1, false);
             IToken<?> token = building.createRequest(request, true);
-            if (!heldByWarehouse(requests, token)) cancel(requests, token);
+            if (keep != null ? !heldByWarehouse(requests, token) : nobodyCanMeet(requests, token)) {
+                cancel(requests, token);
+                if (keep == null) unmeetable.put(wantedItem, now);
+            } else {
+                unmeetable.remove(wantedItem);
+            }
+        }
+    }
+
+    /**
+     * How long an item nobody in the colony could meet is left alone before it is asked for again (a minute). Asking at
+     * once again would only bounce off the retry queue on every colony tick; stock or a recipe may turn up meanwhile.
+     */
+    public static final long RETRY_TICKS = 1200;
+
+    /** Items whose request went to the retry queue or the player, with the game time it was withdrawn. Not saved. */
+    private final Map<Item, Long> unmeetable = new HashMap<>();
+
+    /** True when the request sits with the retry queue or the player, or with nobody: neither stock nor a crafter meets it. */
+    private static boolean nobodyCanMeet(IRequestManager requests, IToken<?> token) {
+        try {
+            IRequestResolver<?> resolver = requests.getResolverForRequest(token);
+            return resolver == null || resolver instanceof IRetryingRequestResolver || resolver instanceof IPlayerRequestResolver;
+        } catch (RuntimeException unassigned) {
+            return true;
         }
     }
 
@@ -188,10 +244,25 @@ public class ExportStockModule extends MinimumStockModule implements IBuildingEv
         for (IToken<?> token : unresolved) {
             IRequest<?> request = requestOrNull(requests, token);
             if (request == null || !(request.getRequest() instanceof Stack stack) || stack.getStack().isEmpty()) continue;
-            if (request.getRequester().getId().equals(building.getRequester().getId())) continue; // the airfield's own
+            if (forThisAirfield(requests, request)) continue;
             wants.merge(stack.getStack().getItem(), stack.getCount(), Integer::sum);
         }
         return wants;
+    }
+
+    /**
+     * True for the airfield's own requests and for everything they brought about: a crafter that takes an export request
+     * asks for its ingredients as children of it. Those must not go into the ledger as this colony's wants, or two colonies
+     * could keep sending each other the parts of what they make for one another.
+     */
+    private boolean forThisAirfield(IRequestManager requests, IRequest<?> request) {
+        IRequest<?> at = request;
+        for (int depth = 0; at != null && depth < 32; depth++) {
+            if (at.getRequester().getId().equals(building.getRequester().getId())) return true;
+            if (!at.hasParent()) return false;
+            at = requestOrNull(requests, at.getParent());
+        }
+        return false;
     }
 
     /** A colony without an airfield cannot receive air freight: its automatic wants go (another airfield would write them again). */

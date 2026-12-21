@@ -17,8 +17,17 @@ public final class ExportMath {
     }
 
     /**
-     * The size of the next request: the missing amount, capped by the surplus and by one stack (one request per item at a time).
+     * The size of the next request for an item the export table does not limit: the missing amount, capped by one stack
+     * (one request per item at a time). The colony meets it like any of its own requests: from the warehouses, or by crafting.
      * Zero means "do not ask".
+     */
+    public static int nextOrder(int wantedByOthers, int onExportRacks, int maxStackSize) {
+        return Math.max(0, Math.min(missing(wantedByOthers, onExportRacks, 0), maxStackSize));
+    }
+
+    /**
+     * The size of the next request for an item the export table limits: the missing amount, capped by the surplus and by one
+     * stack (one request per item at a time). Zero means "do not ask".
      */
     public static int nextRequest(int wantedByOthers, int onExportRacks, int inFlight, int warehouseCount, int keepStacks, int maxStackSize) {
         int need = missing(wantedByOthers, onExportRacks, inFlight);

@@ -64,8 +64,9 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Stage 3 on a dedicated server without players: the airfield and the pilot register and work, the export table asks the
- * warehouse for surplus that another colony wants (and for nothing else), and the shipped blueprint is read and pasted.
+ * Stage 3 on a dedicated server without players: the airfield and the pilot register and work, what another colony wants is
+ * asked for like any request of the colony (from the warehouse, or crafted; the export table limits single items to the
+ * warehouse's surplus), and the shipped blueprint is read and pasted.
  * The colony is never "active" without a player, so the colony tick of the export table is called by hand.
  */
 final class AirfieldSuite {
@@ -752,6 +753,8 @@ final class AirfieldSuite {
         // ---- two real colonies: what the second one wants (by command, and read from its unmet requests) is collected in the first ----
         IColony[] colonyB = new IColony[1];
         AbstractBuilding[] airfieldB = new AbstractBuilding[1];
+        AbstractBuilding[] sawmill = new AbstractBuilding[1];
+        ICitizenData[] sawyer = new ICitizenData[1];
         s.step("a second colony with an airfield", () -> {
             BlockPos originB = origin.offset(0, 0, 640);
             Fixture.platform(level, originB, 12, 12);
@@ -763,15 +766,13 @@ final class AirfieldSuite {
             ExportStockModule tableB = airfieldB[0].getFirstModuleOccurance(ExportStockModule.class);
             tableB.addMinimumStock(new ItemStack(Items.COAL), 0);
 
-            // the first colony can spare coal and redstone; iron is put aside for this part
+            // the first colony holds coal and redstone and has no row for them; iron is put aside for this part
             WantLedger ledger = WantLedger.get(server);
             ledger.clear(null);
             table[0].onColonyTick(colony[0]);
             s.check(exportRequests(airfield[0], colony[0]).isEmpty(), "nothing is wanted: the first colony has no open export request");
             Fixture.stock(stockRack[1], Items.COAL, 20);
             Fixture.stock(stockRack[1], Items.REDSTONE, 30);
-            table[0].addMinimumStock(new ItemStack(Items.COAL), 0);
-            table[0].addMinimumStock(new ItemStack(Items.REDSTONE), 0);
 
             var console = server.createCommandSourceStack().withLevel(level).withPermission(4).withSuppressedOutput();
             server.getCommands().performPrefixedCommand(console, Airline.MOD_ID + " want add " + colonyB[0].getID() + " minecraft:coal 12");
@@ -793,7 +794,7 @@ final class AirfieldSuite {
                 if (asked.getStack().is(Items.REDSTONE)) redstone += asked.getCount();
                 s.check(colony[0].getRequestManager().getResolverForRequest(request.getId()) instanceof AbstractWarehouseRequestResolver, "request for " + asked.getCount() + " x " + asked.getStack().getItem() + " is held by the warehouse");
             }
-            s.check(open.size() == 2 && coal == 12 && redstone == 9, "the first colony collects exactly what the second wants: 12 coal and 9 redstone (" + coal + ", " + redstone + ")");
+            s.check(open.size() == 2 && coal == 12 && redstone == 9, "the first colony collects exactly what the second wants, though neither item has a row in its export table: 12 coal and 9 redstone (" + coal + ", " + redstone + ")");
         });
         s.step("the second colony is deleted", () -> {
             WantLedger.Key keyB = WantLedger.Key.of(colonyB[0]);
@@ -802,9 +803,63 @@ final class AirfieldSuite {
             s.check(ledger.wanted(keyB, Items.COAL) == 0 && ledger.wanted(keyB, Items.REDSTONE) == 0 && ledger.entries().isEmpty(), "a deleted colony leaves the ledger: " + ledger.entries());
             table[0].onColonyTick(colony[0]);
             s.check(exportRequests(airfield[0], colony[0]).isEmpty(), "and the first colony withdraws the requests made for it");
-            table[0].removeMinimumStock(new ItemStack(Items.COAL));
-            table[0].removeMinimumStock(new ItemStack(Items.REDSTONE));
-            s.check(table[0].table().size() == 1, "the export table is back to its single row");
+            s.check(table[0].table().size() == 1, "the export table still has its single row");
+        });
+
+        // ---- items without a row are asked for like any request of the colony: from stock, else crafted, else left alone ----
+        s.step("a want nobody here can meet is left alone", () -> {
+            WantLedger ledger = WantLedger.get(server);
+            ledger.set(other, Items.DIAMOND, 10);
+            s.check(ledger.wantedAutomatically(WantLedger.Key.of(colony[0]), Items.DIAMOND) == 0, "this colony is not short of diamonds itself (that alone would also stop the export)");
+            table[0].onColonyTick(colony[0]);
+            s.check(exportRequests(airfield[0], colony[0]).isEmpty(), "no diamonds in stock and no crafter for them: the request is withdrawn at once");
+            s.check(waitingFor(colony[0], airfield[0]) == 0, "nothing of the airfield waits for the player or a retry");
+            table[0].onColonyTick(colony[0]);
+            s.check(exportRequests(airfield[0], colony[0]).isEmpty() && waitingFor(colony[0], airfield[0]) == 0, "the next tick within a minute does not ask again");
+            ledger.set(other, Items.DIAMOND, 0);
+        });
+        s.step("a sawmill that knows oak stairs", () -> {
+            sawmill[0] = Fixture.placeHut(level, colony[0], ModBlocks.blockHutSawmill, origin.offset(0, 0, -12));
+            sawmill[0].setBuildingLevel(1);
+            sawyer[0] = Fixture.spawn(colony[0], level, origin.offset(2, 0, -12));
+            WorkerBuildingModule work = sawmill[0].getFirstModuleOccurance(WorkerBuildingModule.class);
+            s.check(work.assignCitizen(sawyer[0]), "a citizen works at the sawmill (" + work.getJobEntry().getKey() + ")");
+            com.minecolonies.api.crafting.IRecipeStorage recipe = com.minecolonies.api.crafting.RecipeStorage.builder()
+                    .withToken(com.minecolonies.api.colony.requestsystem.StandardFactoryController.getInstance().getNewInstance(com.minecolonies.api.util.constant.TypeConstants.ITOKEN))
+                    .withInputs(List.of(new com.minecolonies.api.crafting.ItemStorage(new ItemStack(Items.OAK_PLANKS), 6)))
+                    .withPrimaryOutput(new ItemStack(Items.OAK_STAIRS, 4))
+                    .withGridSize(3)
+                    .withIntermediate(net.minecraft.world.level.block.Blocks.AIR)
+                    .build();
+            IToken<?> id = com.minecolonies.api.colony.IColonyManager.getInstance().getRecipeManager().checkOrAddRecipe(recipe);
+            var crafting = sawmill[0].getFirstModuleOccurance(com.minecolonies.core.colony.buildings.workerbuildings.BuildingSawmill.CraftingModule.class);
+            s.check(crafting.addRecipe(id), "the sawmill learns oak stairs from 6 oak planks");
+            s.check(Fixture.count(warehouse[0], Items.OAK_STAIRS) == 0 && Fixture.count(warehouse[0], Items.OAK_PLANKS) == 0, "the warehouse holds neither oak stairs nor oak planks");
+        });
+        s.step("a want the colony can craft goes to the crafter", () -> {
+            WantLedger ledger = WantLedger.get(server);
+            WantLedger.Key self = WantLedger.Key.of(colony[0]);
+            ledger.set(other, Items.OAK_STAIRS, 187);
+            table[0].onColonyTick(colony[0]);
+            List<IRequest<?>> open = exportRequests(airfield[0], colony[0]);
+            s.check(open.size() == 1 && ((Stack) open.get(0).getRequest()).getCount() == 64, "one request for one stack of the 187 oak stairs (" + open.size() + ")");
+            IRequestResolver<?> holder = colony[0].getRequestManager().getResolverForRequest(open.get(0).getId());
+            s.check(holder instanceof com.minecolonies.core.colony.requestsystem.resolvers.core.AbstractCraftingRequestResolver, "it is held by the sawmill's crafting: " + holder.getClass().getSimpleName());
+            token[0] = open.get(0).getId();
+            int planks = 0;
+            IRequestManager requests = colony[0].getRequestManager();
+            List<IToken<?>> unresolved = new ArrayList<>(requests.getPlayerResolver().getAllAssignedRequests());
+            unresolved.addAll(requests.getRetryingRequestResolver().getAllAssignedRequests());
+            for (IToken<?> t : unresolved)
+                if (requests.getRequestForToken(t) != null && requests.getRequestForToken(t).getRequest() instanceof Stack st && st.getStack().is(Items.OAK_PLANKS)) planks += st.getCount();
+            s.note("OBS oak planks the sawmill asks for and nobody has: " + planks);
+            s.check(planks > 0, "the sawmill's request for oak planks waits for the player or a retry (" + planks + ")");
+            table[0].onColonyTick(colony[0]);
+            s.check(ledger.wantedAutomatically(self, Items.OAK_PLANKS) == 0, "those planks are not put in the ledger as this colony's want (they are for another colony's stairs)");
+            s.check(exportRequests(airfield[0], colony[0]).size() == 1 && exportRequests(airfield[0], colony[0]).get(0).getId().equals(token[0]), "the next tick keeps the crafter's request");
+            ledger.set(other, Items.OAK_STAIRS, 0);
+            table[0].onColonyTick(colony[0]);
+            s.check(gone(colony[0], token[0]), "the request is withdrawn when the want is gone");
             ledger.set(other, Items.IRON_INGOT, 100);
         });
 
@@ -830,12 +885,17 @@ final class AirfieldSuite {
         s.step("leave a state for the reload check", () -> {
             // The world is saved with one export request still open (20 ingots on their way), so that the reload check
             // and the check without the mod both meet an unfinished request.
+            // A second one, for oak stairs, is held by the sawmill's crafting.
             int racksNow = InventoryUtils.getItemCountInItemHandler(airfield[0].getItemHandlerCap(), stack -> stack.is(Items.IRON_INGOT));
             WantLedger.get(server).clear(null);
             WantLedger.get(server).set(other, Items.IRON_INGOT, racksNow + 20);
+            WantLedger.get(server).set(other, Items.OAK_STAIRS, 64);
             table[0].onColonyTick(colony[0]);
-            List<IRequest<?>> left = exportRequests(airfield[0], colony[0]);
-            s.check(left.size() == 1 && ((Stack) left.get(0).getRequest()).getCount() == 20, "the world is left with one open export request for 20 ingots");
+            IRequest<?> ironLeft = exportRequest(airfield[0], colony[0], Items.IRON_INGOT);
+            IRequest<?> stairsLeft = exportRequest(airfield[0], colony[0], Items.OAK_STAIRS);
+            s.check(ironLeft != null && ((Stack) ironLeft.getRequest()).getCount() == 20, "the world is left with one open export request for 20 ingots");
+            s.check(stairsLeft != null && colony[0].getRequestManager().getResolverForRequest(stairsLeft.getId()) instanceof com.minecolonies.core.colony.requestsystem.resolvers.core.AbstractCraftingRequestResolver,
+                    "and one for 64 oak stairs, held by the sawmill's crafting");
             Files.writeString(Path.of(STATE_FILE), String.join("\n",
                     "colony=" + colony[0].getID(),
                     "airfield=" + airfieldPos.getX() + "," + airfieldPos.getY() + "," + airfieldPos.getZ(),
@@ -944,6 +1004,25 @@ final class AirfieldSuite {
             if (request != null) out.add(request);
         }
         return out;
+    }
+
+    /** The open export request for the item, or null. */
+    static IRequest<?> exportRequest(AbstractBuilding airfield, IColony colony, net.minecraft.world.item.Item item) {
+        for (IRequest<?> request : exportRequests(airfield, colony)) if (((Stack) request.getRequest()).getStack().is(item)) return request;
+        return null;
+    }
+
+    /** How many of the airfield's own requests wait for the player or a retry. */
+    static int waitingFor(IColony colony, AbstractBuilding airfield) {
+        IRequestManager requests = colony.getRequestManager();
+        List<IToken<?>> unresolved = new ArrayList<>(requests.getPlayerResolver().getAllAssignedRequests());
+        unresolved.addAll(requests.getRetryingRequestResolver().getAllAssignedRequests());
+        int count = 0;
+        for (IToken<?> t : unresolved) {
+            IRequest<?> request = requests.getRequestForToken(t);
+            if (request != null && request.getRequester().getId().equals(airfield.getRequester().getId())) count++;
+        }
+        return count;
     }
 
     static boolean gone(IColony colony, IToken<?> token) {

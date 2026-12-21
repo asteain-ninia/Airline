@@ -48,11 +48,15 @@ final class ReloadSuite {
         s.step("the open request right after the load", () -> {
             IBuilding building = colony[0].getServerBuildingManager().getBuilding(airfieldPos);
             s.check(building instanceof BuildingAirfield, "the airfield is a building of colony " + colonyId + " right after the load");
-            var open = AirfieldSuite.exportRequests((com.minecolonies.core.colony.buildings.AbstractBuilding) building, colony[0]);
-            s.check(open.size() == 1 && ((com.minecolonies.api.colony.requestsystem.requestable.Stack) open.get(0).getRequest()).getCount() == 20,
-                    "the export request that was open when the world was saved is still open (" + open.size() + ")");
-            s.check(colony[0].getRequestManager().getResolverForRequest(open.get(0).getId()) instanceof com.minecolonies.core.colony.requestsystem.resolvers.core.AbstractWarehouseRequestResolver,
+            var airfield = (com.minecolonies.core.colony.buildings.AbstractBuilding) building;
+            var iron = AirfieldSuite.exportRequest(airfield, colony[0], Items.IRON_INGOT);
+            s.check(iron != null && ((com.minecolonies.api.colony.requestsystem.requestable.Stack) iron.getRequest()).getCount() == 20,
+                    "the export request for iron that was open when the world was saved is still open (" + AirfieldSuite.exportRequests(airfield, colony[0]).size() + " open)");
+            s.check(colony[0].getRequestManager().getResolverForRequest(iron.getId()) instanceof com.minecolonies.core.colony.requestsystem.resolvers.core.AbstractWarehouseRequestResolver,
                     "and still held by the warehouse");
+            var stairs = AirfieldSuite.exportRequest(airfield, colony[0], Items.OAK_STAIRS);
+            s.check(stairs != null && colony[0].getRequestManager().getResolverForRequest(stairs.getId()) instanceof com.minecolonies.core.colony.requestsystem.resolvers.core.AbstractCraftingRequestResolver,
+                    "the one for oak stairs is still open and held by the sawmill's crafting");
         });
         // Until the racks are read back (under -Psprint=on the land and its block entities come back beside the ticks: 40 ticks
         // were sometimes not enough, and the racks read as empty). If the iron is really gone, the check below says so.
@@ -88,7 +92,8 @@ final class ReloadSuite {
             s.note("OBS pasted airfield after reload: pack=" + pasted.getStructurePack() + " path=" + pasted.getBlueprintPath() + " containers=" + pasted.getContainers().size());
             WantLedger ledger = WantLedger.get(server);
             WantLedger.Key other = new WantLedger.Key(level.dimension().location().toString(), AirfieldSuite.OTHER_COLONY);
-            s.check(ledger.entries().size() == 1 && ledger.wanted(other, Items.IRON_INGOT) == wanted, "the ledger kept its entry (another colony wants " + wanted + " iron ingots): " + ledger.entries());
+            s.check(ledger.entries().size() == 2 && ledger.wanted(other, Items.IRON_INGOT) == wanted && ledger.wanted(other, Items.OAK_STAIRS) == 64,
+                    "the ledger kept its entries (another colony wants " + wanted + " iron ingots and 64 oak stairs): " + ledger.entries());
             // the export logic still runs on the loaded data
             table.onColonyTick(colony[0]);
             s.note("OBS open export requests after one tick on the reloaded colony: " + AirfieldSuite.exportRequests((com.minecolonies.core.colony.buildings.AbstractBuilding) building, colony[0]).size());
