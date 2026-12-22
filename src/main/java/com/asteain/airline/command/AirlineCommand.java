@@ -302,8 +302,9 @@ public final class AirlineCommand {
         for (final Timetable.Entry line : Timetable.get(ctx.getSource().getServer()).entries()) {
             if (!line.dimension().equals(dimension)) continue;
             final String to = line.to() == null ? "-" : at(line.to()), arrives = line.to() == null ? "-" : Timetable.clock(line.arrives() - now);
+            final Object state = AircraftBlockEntity.SLEEPING_ABOARD_NOTE.equals(line.state()) ? Component.translatable(line.state()) : line.state();
             if (line.flying()) ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.table.flying", at(line.home()), to, arrives), false);
-            else ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.table.standing", at(line.home()), at(line.at()), line.state(), Timetable.clock(line.leaves() - now), to, arrives), false);
+            else ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.table.standing", at(line.home()), at(line.at()), state, Timetable.clock(line.leaves() - now), to, arrives), false);
         }
         final List<String> history = WantLedger.get(ctx.getSource().getServer()).history();
         if (history.isEmpty()) ctx.getSource().sendSuccess(() -> Component.translatable(KEY + "flight.history.none"), false);

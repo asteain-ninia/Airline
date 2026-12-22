@@ -444,7 +444,7 @@ final class Handling {
      * decision machine that answers "stay in the state you are in" (the same means as the boarding, boarding/).
      * It lapses by itself when the looks stop.
      */
-    private static void hold(ServerLevel level, Runtime rt, AbstractEntityCitizen citizen) {
+    static void hold(ServerLevel level, Runtime rt, AbstractEntityCitizen citizen) {
         rt.heldAt = level.getGameTime();
         if (rt.held == citizen) return;
         release(rt);

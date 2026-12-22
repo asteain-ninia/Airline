@@ -821,6 +821,8 @@ final class FlightController {
             case UNLOAD -> unload(level, be, rt, net);
             case BOARDING -> boarding(be, rt, net, pilot);
             case WAIT -> {
+                // Left to itself the pilot would set out for home, at night to its bed: MineColonies puts a citizen with that far to go there at once.
+                if (pilot instanceof AbstractEntityCitizen citizen && Boarding.state(pilot) == Boarding.State.NONE) Handling.hold(level, rt, citizen);
                 if (++be.timer >= TURNAROUND_TICKS) turnAround(level, be, rt, net, pilot);
             }
             case DISEMBARK -> disembark(level, be, rt, net, pilot);
