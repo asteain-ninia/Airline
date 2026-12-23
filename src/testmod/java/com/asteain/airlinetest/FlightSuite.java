@@ -1891,13 +1891,49 @@ final class FlightSuite {
         Field a = new Field(HUT_A);
         addField(s, level, a, "A");
         BlockPos padB = new BlockPos(80, Y - 1, -10);
-        s.step("night: order a round trip to pad B", () -> {
+        String dim = level.dimension().location().toString();
+        // Never asleep in the air, whatever the time of day (looked at on every tick of every flight of this scene).
+        int[] air = new int[2];
+        boolean[] slept = new boolean[1];
+        s.monitor(() -> {
+            if (a.aircraft == null || a.pilot == null) return;
+            slept[0] |= a.aircraft.pilotSleepingAboard();
+            if (!a.aircraft.flying()) return;
+            if (level.getDayTime() % 24000 >= 12600) air[0]++;
+            if (a.aircraft.pilotSleepingAboard() || a.pilot.isSleeping() || Boarding.state(a.pilot) != Boarding.State.SEATED) air[1]++;
+        });
+
+        // ---- night falls in the air; at B it is still afternoon: too early to sleep, however far the way home is
+        s.step("dusk: order a round trip to pad B", () -> {
             for (int cx = -2; cx <= 6; cx++) {
                 level.setChunkForced(cx, -1, true);
                 level.getChunk(cx, -1);
             }
             pad(level, padB, 0);
             watch(s, a, "night");
+            Flights.Answer sent = Flights.send(level, a.pad, padB, true, a.pilot);
+            s.check(sent.ok(), sent.text().getString());
+        });
+        s.until("dusk: in the air", () -> {}, () -> a.aircraft.phase == Phase.CRUISE, 3000);
+        s.step("dusk: night falls in the air", () -> level.setDayTime(18000));
+        s.until("dusk: the aircraft lands at B", () -> {}, () -> padB.equals(a.aircraft.at), 5000);
+        s.step("dusk: at B it is afternoon, 300 ticks before bedtime (the walk home would take 480)", () -> {
+            s.soft("dusk / the pilot stayed awake on its seat while flying through the night", air[0] > 100 && air[1] == 0, air[0] + " ticks flown at night, " + air[1] + " of them asleep or off the seat");
+            level.setDayTime(12300);
+            slept[0] = false;
+        });
+        s.until("dusk: the pilot sits for the way home", () -> {}, () -> a.aircraft.phase == Phase.BOARDING && Boarding.state(a.pilot) == Boarding.State.SEATED, 3000);
+        s.step("dusk: what MineColonies' own question says here", () -> s.note("OBS dusk: pilot at " + a.pilot.blockPosition().toShortString() + ", shouldGoSleep "
+                + ((com.minecolonies.api.entity.citizen.AbstractEntityCitizen) a.pilot).getCitizenSleepHandler().shouldGoSleep()));
+        s.until("dusk: it leaves in the afternoon", () -> {}, () -> a.aircraft.phase == Phase.CLIMB, 1500);
+        s.step("dusk: it did not sleep", () -> {
+            s.soft("dusk / at 12300 the pilot leaves for home without sleeping", !slept[0], "slept=" + slept[0]);
+            level.setDayTime(1000);
+        });
+        s.until("dusk: back at A", () -> {}, () -> a.pad.equals(a.aircraft.at) && a.aircraft.phase == Phase.PARKED, 5000);
+
+        // ---- night at B: it sleeps there until the morning
+        s.step("night: order a round trip to pad B", () -> {
             Flights.Answer sent = Flights.send(level, a.pad, padB, true, a.pilot);
             s.check(sent.ok(), sent.text().getString());
         });
@@ -1912,7 +1948,14 @@ final class FlightSuite {
             s.soft("night / the pilot sleeps sitting up", a.aircraft.pilotSleepingAboard()
                     && Boarding.state(a.pilot) == Boarding.State.SEATED && a.pilot.isPassenger() && !a.pilot.isSleeping(),
                     Boarding.state(a.pilot) + " | " + a.aircraft.note);
+            com.asteain.airline.flight.Timetable.Entry home = com.asteain.airline.flight.Timetable.get(level.getServer()).coming(dim, a.pad);
+            long wait = home == null ? -1 : home.arrives() - level.getGameTime();
+            s.soft("night / the timetable at home expects it after the morning", wait > 6000 && wait < 12000, "arrives in " + wait + " ticks, the morning in 6000");
+            // As after a restart of the server: the pilot is off its seat in the middle of the night.
+            Boarding.leave(a.pilot, padB.offset(-5, 1, 0));
         });
+        s.until("night: the pilot is off its seat", () -> {}, () -> Boarding.state(a.pilot) != Boarding.State.SEATED && !a.aircraft.pilotSleepingAboard(), 200);
+        s.until("night: it sits down and sleeps again", () -> {}, () -> Boarding.state(a.pilot) == Boarding.State.SEATED && a.aircraft.pilotSleepingAboard(), 1500);
         s.until("night: the pilot takes off in the morning", () -> level.setDayTime(25000),
                 () -> a.aircraft.phase == Phase.CLIMB, 400);
         s.step("night: the pilot is awake", () -> s.soft("night / the sleeping note has cleared",
@@ -1920,6 +1963,35 @@ final class FlightSuite {
         s.until("night: the aircraft returns to A", () -> {}, () -> a.pad.equals(a.aircraft.at) && a.aircraft.phase == Phase.PARKED, 5000);
         s.step("night: the pilot gets off at home", () -> s.soft("night / the pilot is off the aircraft",
                 Boarding.state(a.pilot) == Boarding.State.NONE && !a.pilot.isPassenger(), String.valueOf(Boarding.state(a.pilot))));
+
+        // ---- another pad of its own colony: no night on the seat, it flies home
+        BlockPos hutC = HUT_A.offset(0, 0, 56);
+        BlockPos[] padC = new BlockPos[1];
+        s.step("own: a second airfield of colony A, a round trip to it", () -> {
+            for (int cx = -2; cx <= 2; cx++) for (int cz = -2; cz <= 5; cz++) {
+                level.setChunkForced(cx, cz, true);
+                level.getChunk(cx, cz);
+            }
+            Fixture.platform(level, hutC.offset(1, 0, -8), 10, 16);
+            BuildingAirfield second = (BuildingAirfield) Fixture.placeHut(level, a.colony, Airline.AIRFIELD_HUT.get(), hutC);
+            second.setBuildingLevel(1);
+            padC[0] = second.pad();
+        });
+        s.until("own: the line is verified", () -> {}, () -> RouteNetwork.get(level).pending() == 0, 600);
+        s.step("own: the order", () -> {
+            slept[0] = false;
+            Flights.Answer sent = Flights.send(level, a.pad, padC[0], true, a.pilot);
+            s.check(sent.ok(), sent.text().getString());
+        });
+        s.until("own: lands there", () -> {}, () -> padC[0].equals(a.aircraft.at), 5000);
+        s.step("own: night", () -> level.setDayTime(18000));
+        s.until("own: it leaves in the night", () -> {}, () -> a.aircraft.phase == Phase.CLIMB, 3000);
+        s.step("own: it did not sleep", () -> s.soft("own / in its own colony the pilot does not sleep on the seat", !slept[0], "slept=" + slept[0]));
+        s.until("own: back at A", () -> {}, () -> a.pad.equals(a.aircraft.at) && a.aircraft.phase == Phase.PARKED, 5000);
+        s.step("own: every flight awake", () -> {
+            s.soft("night / in the air the pilot never slept nor left its seat", air[1] == 0, air[0] + " ticks flown at night, " + air[1] + " asleep or off the seat");
+            level.setDayTime(1000);
+        });
     }
 
     private static void trip(Script s, ServerLevel level) {

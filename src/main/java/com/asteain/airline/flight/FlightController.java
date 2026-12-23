@@ -16,8 +16,7 @@ import com.minecolonies.api.colony.ICivilianData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
-import com.minecolonies.api.util.CompatibilityUtils;
-import com.minecolonies.api.util.WorldUtil;
+import com.minecolonies.api.research.util.ResearchConstants;
 import com.minecolonies.api.util.constant.HappinessConstants;
 import com.minecolonies.core.network.messages.client.SleepingParticleMessage;
 import com.mojang.logging.LogUtils;
@@ -113,6 +112,9 @@ final class FlightController {
      */
     /** Seated and waiting for the air to be free, an aircraft looks again this often (ticks). */
     private static final int AIR_LOOK = 40;
+    private static final long DAY = 24000;
+    /** When citizens go to bed (time of day), as in MineColonies' CitizenSleepHandler; the research "work longer" adds hours. */
+    private static final double BEDTIME = 12600;
     /** The interval used by the guard AI to send its sleeping particle. */
     private static final int SLEEP_PARTICLE_INTERVAL = 30;
     /**
@@ -819,6 +821,8 @@ final class FlightController {
             case UNLOAD -> unload(level, be, rt, net);
             case BOARDING -> boarding(be, rt, net, pilot);
             case WAIT -> {
+                // Left to itself the pilot would set out for home, at night to its bed: MineColonies puts a citizen with that far to go there at once.
+                if (pilot instanceof AbstractEntityCitizen citizen && Boarding.state(pilot) == Boarding.State.NONE) Handling.hold(level, rt, citizen);
                 if (++be.timer >= TURNAROUND_TICKS) turnAround(level, be, rt, net, pilot);
             }
             case DISEMBARK -> disembark(level, be, rt, net, pilot);
@@ -1098,7 +1102,9 @@ final class FlightController {
             // On a pad: away from home the next flight is the way home; at home it is known once the loading has begun.
             if (!be.at.equals(be.home)) to = be.home;
             else if (be.phase != Phase.PARKED && be.destination != null && !be.destination.equals(be.at)) to = be.destination;
-            if (to != null) arrives = Math.max(now, leaves) + flightTicks(net, net.route(be.at, to, shipClass(be)), c.type);
+            // (A pilot asleep on its seat leaves in the morning.)
+            final long start = be.pilotSleepingAboard() ? now + DAY - level.getDayTime() % DAY : Math.max(now, leaves);
+            if (to != null) arrives = start + flightTicks(net, net.route(be.at, to, shipClass(be)), c.type);
         }
         // Whole seconds: the line is only written again when something changed that somebody could read.
         final String state = be.pilotSleepingAboard() ? AircraftBlockEntity.SLEEPING_ABOARD_NOTE : be.phase.name();
@@ -1114,7 +1120,8 @@ final class FlightController {
         if (be.pilotSleepingAboard()) {
             be.note = "";
             be.setChanged();
-            LOGGER.atLevel(STEPS).log("[Airline/flight] morning at {}: the pilot is awake.", be.at);
+            if (state == Boarding.State.SEATED) LOGGER.atLevel(STEPS).log("[Airline/flight] morning at {}: the pilot is awake.", be.at);
+            else LOGGER.atLevel(STEPS).log("[Airline/flight] the pilot sleeping at {} is no longer on its seat; it is sent there again.", be.at);
         }
         if (state == Boarding.State.SEATED) {
             // Joined to a pier's connector: let go of it first, and wait until the connector is in.
@@ -1159,20 +1166,28 @@ final class FlightController {
         }
     }
 
-    /** The seat and boarding hold stay in use overnight; the sleep check is repeated once the pilot is seated again after a restart. */
+    /**
+     * A pilot that flew to another colony spends the night there on its seat: from the citizens' bedtime until the morning.
+     * Only called while the aircraft stands on a pad with the pilot seated for the departure, so nobody sleeps in the air.
+     * The seat and boarding hold stay in use overnight; the sleep check is repeated once the pilot is seated again after a restart.
+     */
     private static boolean sleepAboard(AircraftBlockEntity be, Runtime rt, AbstractEntityCitizen pilot) {
         if (be.at == null || be.at.equals(be.home)) return false;
         final ICitizenData data = pilot.getCitizenData();
         if (data == null) return false;
-        // CitizenAI.calculateNextState checks this time window before asking the sleep handler, which includes the walk home.
-        if (WorldUtil.isPastTime(CompatibilityUtils.getWorldFromCitizen(pilot), 10600)) return false;
+        // On another pad of its own colony (a new aircraft moving to its anchorage) it finishes the flight and walks home to its bed.
+        final BuildingAirfield here = Cargo.airfieldAt(rt.craft.level, be.at);
+        if (here != null && here.getColony().getID() == data.getColony().getID()) return false;
+        // By the clock alone. CitizenSleepHandler.shouldGoSleep goes to bed earlier by the time of the walk home, which this
+        // pilot does not walk; and it measures that way from the seat, whose position is in the ship's own coordinates.
+        final double bedtime = BEDTIME + data.getColony().getResearchManager().getResearchEffects().getEffectStrength(ResearchConstants.WORK_LONGER) * 1000.0;
+        if (rt.craft.level.getDayTime() % DAY < bedtime) return false;
 
         final boolean sleeping = be.pilotSleepingAboard();
         if (sleeping && rt.age % SLEEP_PARTICLE_INTERVAL != 0) {
             be.timer = 0;
             return true;
         }
-        if (!pilot.getCitizenSleepHandler().shouldGoSleep()) return false;
 
         be.timer = 0;
         if (!sleeping) {
@@ -1182,7 +1197,8 @@ final class FlightController {
             LOGGER.atLevel(STEPS).log("[Airline/flight] the pilot sleeps on its seat at {} until the morning.", be.at);
         }
         data.getCitizenHappinessHandler().resetModifier(HappinessConstants.SLEPTTONIGHT);
-        // Like AbstractEntityAIGuard.sleepParticles, without changing the pilot's pose or seat.
+        // Like AbstractEntityAIGuard.sleepParticles, without changing the pilot's pose or seat. (The seat is in the ship's own
+        // coordinates; Sable's client moves a particle made there to where the ship is.)
         new SleepingParticleMessage(pilot.getX(), pilot.getY() + 2.0, pilot.getZ()).sendToTrackingEntity(pilot);
         return true;
     }
