@@ -859,6 +859,15 @@ final class AirfieldSuite {
             s.check(ledger.wantedAutomatically(self, Items.OAK_PLANKS) == 0, "those planks are not put in the ledger as this colony's want (they are for another colony's stairs)");
             s.check(exportRequests(airfield[0], colony[0]).size() == 1 && exportRequests(airfield[0], colony[0]).get(0).getId().equals(token[0]), "the next tick keeps the crafter's request");
             s.check(!table[0].nobodyCanProvide(Items.OAK_STAIRS), "oak stairs count as something this colony can provide");
+            // A second airfield of the same colony reads the same requests and writes the same entry of the ledger.
+            BlockPos secondPos = origin.offset(4, 0, -12);
+            AbstractBuilding secondAirfield = Fixture.placeHut(level, colony[0], Airline.AIRFIELD_HUT.get(), secondPos);
+            secondAirfield.setBuildingLevel(1);
+            secondAirfield.getFirstModuleOccurance(ExportStockModule.class).onColonyTick(colony[0]);
+            s.check(ledger.wantedAutomatically(self, Items.OAK_PLANKS) == 0, "a second airfield of the colony does not put them in the ledger either");
+            secondAirfield.destroy();
+            level.removeBlock(secondPos, false);
+            s.check(colony[0].getServerBuildingManager().getBuilding(secondPos) == null, "the second airfield is gone again");
             ledger.set(other, Items.OAK_STAIRS, 0);
             table[0].onColonyTick(colony[0]);
             s.check(gone(colony[0], token[0]), "the request is withdrawn when the want is gone");

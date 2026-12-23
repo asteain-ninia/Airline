@@ -4,6 +4,7 @@ import com.asteain.airline.ExportMath;
 import com.asteain.airline.ledger.WantLedger;
 import com.google.common.reflect.TypeToken;
 import com.minecolonies.api.colony.IColony;
+import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.modules.IBuildingEventsModule;
 import com.minecolonies.api.colony.buildings.workerbuildings.IWareHouse;
 import com.minecolonies.api.colony.requestsystem.manager.IRequestManager;
@@ -33,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -54,7 +56,7 @@ import java.util.function.Predicate;
  * until the building holds the listed amount; this one never does.</p>
  *
  * <p>The same tick also tells the ledger what this colony itself is missing: the requests that ended up with the player,
- * as far as they name one item and were not brought about by this airfield's own requests. They are only read, never
+ * as far as they name one item and were not brought about by an airfield's own requests. They are only read, never
  * taken over.</p>
  *
  * <p>Requests are ordinary MineColonies requests ({@link Stack}); nothing of this mod is written into the request
@@ -247,30 +249,40 @@ public class ExportStockModule extends MinimumStockModule implements IBuildingEv
      */
     private Map<Item, Integer> unmetWants(IRequestManager requests) {
         Map<Item, Integer> wants = new LinkedHashMap<>();
+        Set<IToken<?>> airfields = airfieldRequesters();
         List<IToken<?>> unresolved = new ArrayList<>(requests.getPlayerResolver().getAllAssignedRequests());
         unresolved.addAll(requests.getRetryingRequestResolver().getAllAssignedRequests());
         for (IToken<?> token : unresolved) {
             IRequest<?> request = requestOrNull(requests, token);
             if (request == null || !(request.getRequest() instanceof Stack stack) || stack.getStack().isEmpty()) continue;
-            if (forThisAirfield(requests, request)) continue;
+            if (forAnAirfield(requests, request, airfields)) continue;
             wants.merge(stack.getStack().getItem(), stack.getCount(), Integer::sum);
         }
         return wants;
     }
 
     /**
-     * True for the airfield's own requests and for everything they brought about: a crafter that takes an export request
-     * asks for its ingredients as children of it. Those must not go into the ledger as this colony's wants, or two colonies
-     * could keep sending each other the parts of what they make for one another.
+     * True for the requests of the colony's airfields and for everything they brought about: a crafter that takes an export
+     * request asks for its ingredients as children of it. Those must not go into the ledger as this colony's wants, or two
+     * colonies could keep sending each other the parts of what they make for one another. Every airfield of the colony
+     * counts, not only this one: they all write the same entry of the ledger, each for the whole colony.
      */
-    private boolean forThisAirfield(IRequestManager requests, IRequest<?> request) {
+    private static boolean forAnAirfield(IRequestManager requests, IRequest<?> request, Set<IToken<?>> airfields) {
         IRequest<?> at = request;
         for (int depth = 0; at != null && depth < 32; depth++) {
-            if (at.getRequester().getId().equals(building.getRequester().getId())) return true;
+            if (airfields.contains(at.getRequester().getId())) return true;
             if (!at.hasParent()) return false;
             at = requestOrNull(requests, at.getParent());
         }
         return false;
+    }
+
+    /** Who the requests of this colony's airfields come from (anchorages keep no export table and do not count). */
+    private Set<IToken<?>> airfieldRequesters() {
+        Set<IToken<?>> ids = new HashSet<>();
+        for (IBuilding each : building.getColony().getServerBuildingManager().getBuildings().values())
+            if (each.hasModule(ExportStockModule.class)) ids.add(each.getRequester().getId());
+        return ids;
     }
 
     /** A colony without an airfield cannot receive air freight: its automatic wants go (another airfield would write them again). */
